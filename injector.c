@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
@@ -630,16 +631,28 @@ int main(int argc, char **argv)
   unsigned char *payload = NULL;
   size_t payload_size;
   struct user_regs_struct regs;
+  long rip_offset = 2;
 
-  if (argc != 3)
+  if (argc < 3 || argc > 4)
   {
-    fprintf(stderr, "Usage: %s <payload.bin> <pid>\n", argv[0]);
+    fprintf(stderr, "Usage: %s <payload.bin> <pid> [rip_offset]\n", argv[0]);
+    fprintf(stderr, "  rip_offset: Instruction pointer offset (default: 2, skip 2 NOPs)\n");
     return 1;
+  }
+
+  if (argc == 4)
+  {
+    rip_offset = strtol(argv[3], NULL, 0);
+    printf("Using custom RIP offset: %ld (0x%lx)\n", rip_offset, rip_offset);
+  } else {
+    printf("Using default RIP offset: %ld (0x%lx)\n", rip_offset, rip_offset);
   }
 
   if (loadPayloadFile(argv[1], &payload, &payload_size) != 0)
     return 1;
 
+    printf("payload loaded from %s, size: %zu bytes\n", argv[1], payload_size);
+    
   if (add2NopTOPayload(&payload, &payload_size) != 0)
   {
     free(payload);
@@ -693,13 +706,13 @@ int main(int argc, char **argv)
     return 1;
   }
   printf("Retrieved registers\n");
-  regs.rip = address + 2;
+  regs.rip = address + rip_offset;
 
   if (setRegs(pid, &regs) != 0) {
     fprintf(stderr, "Failed to set registers\n");
     return 1;
   }
-  printf("Set instruction pointer to payload address\n");
+  printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
 
   struct user_regs_struct verify_regs;
   if (getRegisters(pid, &verify_regs) != 0) {
@@ -708,10 +721,10 @@ int main(int argc, char **argv)
   }
 
   printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
-  printf("   Expected RIP: 0x%016lx\n", address);
+  printf("   Expected RIP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
   printf("   Actual RIP:   0x%016lx\n", verify_regs.rip);
-  if (verify_regs.rip != address) {
-    printf("   ❌ RIP MISMATCH! Register was NOT set correctly!\n\n");
+  if (verify_regs.rip != address + rip_offset) {
+    printf("   ⚠️  RIP offset mismatch (kernel may adjust on single-step)\n\n");
   } else {
     printf("   ✓ RIP correctly set\n\n");
   }
@@ -719,19 +732,16 @@ int main(int argc, char **argv)
   printAllRegisters(&verify_regs);
   printRemoteStack(pid, verify_regs.rsp, 256);
 
-  if (singleStepPayload(pid, 50) != 0) {
-    fprintf(stderr, "Payload execution failed\n");
-    detachFromProcess(pid);
-    free(payload);
-    return 1;
+  if (singleStepPayload(pid, payload_size) != 0) {
+    fprintf(stderr, "Payload execution failed or completed\n");
   }
 
   if (detachFromProcess(pid) != 0) {
     fprintf(stderr, "Failed to detach from process\n");
     return 1;
   }
-  printf("Detached from process %d\n", pid);
- 
+  printf("\nDetached from process %d\n", pid);
+
   printf("Injection complete for PID %d\n", pid);
   free(payload);
 

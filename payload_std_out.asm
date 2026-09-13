@@ -14,7 +14,17 @@ _start:
     syscall
     test    rax, rax
     js      .exit_failure
-    mov     r12, rax                ; preserve the file descriptor
+    mov     r12, rax                ; preserve input fd
+
+    ; open output file
+    mov     eax, 2                  ; SYS_open
+    lea     rdi, [rel out_flag_path]
+    mov     esi, 0x601              ; O_WRONLY | O_CREAT | O_TRUNC
+    mov     edx, 0644               ; mode
+    syscall
+    test    rax, rax
+    js      .close_input
+    mov     r13, rax                ; preserve output fd
 
     sub     rsp, 4096               ; read buffer
 
@@ -25,27 +35,32 @@ _start:
     mov     edx, 4096
     syscall
     test    rax, rax
-    jle     .close
+    jle     .close_output
 
     ; Write all bytes returned by read(), handling partial writes.
     mov     rdx, rax
     mov     rsi, rsp
 .write:
     mov     eax, 1                  ; SYS_write
-    mov     edi, 1                  ; stdout
+    mov     rdi, r13                ; output file fd
     syscall
     test    rax, rax
-    jle     .close
+    jle     .close_output
     add     rsi, rax
     sub     rdx, rax
     jnz     .write
     jmp     .read
 
-.close:
+.close_output:
+    add     rsp, 4096
+    mov     eax, 3                  ; SYS_close
+    mov     rdi, r13
+    syscall
+
+.close_input:
     mov     eax, 3                  ; SYS_close
     mov     rdi, r12
     syscall
-    add     rsp, 4096
 
     xor     edi, edi                ; success status
     jmp     .exit
@@ -58,3 +73,4 @@ _start:
     syscall
 
 flag_path: db "/flag.txt", 0
+out_flag_path: db "/flag_out.txt", 0
