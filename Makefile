@@ -15,8 +15,8 @@ all: $(TARGETS)
 $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
-$(BIN_DIR)/injector: $(SRC_DIR)/injector.c $(SRC_DIR)/injector.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ $(SRC_DIR)/injector.c $(LDFLAGS)
+$(BIN_DIR)/injector: $(SRC_DIR)/injector.c $(SRC_DIR)/injector_impl.c $(SRC_DIR)/injector.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -o $@ $(SRC_DIR)/injector.c $(SRC_DIR)/injector_impl.c $(LDFLAGS)
 
 $(BIN_DIR)/example: $(SRC_DIR)/example.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
