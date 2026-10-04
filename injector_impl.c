@@ -11,8 +11,122 @@
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <sys/uio.h>
+#include <stdio.h>
 
-#include "injector.h"
+#include "injector_impl.h"
+
+void cleanup(InjectorContext *ctx)
+{
+  if (ctx->attached && ctx->remote_allocated)
+  {
+    if (remoteMunmap(ctx->pid,
+                     ctx->remote_address,
+                     ctx->remote_size) != 0)
+    {
+      fprintf(stderr, "Failed to release remote payload memory\n");
+    }
+    else
+    {
+      ctx->remote_allocated = 0;
+      ctx->remote_address = 0;
+      ctx->remote_size = 0;
+    }
+  }
+
+  if (ctx->attached)
+  {
+    if (detachFromProcess(ctx->pid) != 0)
+    {
+      fprintf(stderr, "Failed to detach from process\n");
+    }
+
+    ctx->attached = 0;
+  }
+
+  free(ctx->payload);
+  ctx->payload = NULL;
+}
+
+int remoteMunmap(pid_t pid, unsigned long address, size_t size)
+{
+  struct user_regs_struct regs, original_regs;
+  unsigned long syscall_addr;
+
+  if (getRegisters(pid, &original_regs) != 0)
+    return 1;
+
+  if (findSyscallInstruction(pid, &syscall_addr) != 0)
+    return 1;
+
+  regs = original_regs;
+
+  regs.rax = SYS_munmap;
+  regs.rdi = address;
+  regs.rsi = size;
+  regs.rip = syscall_addr;
+
+  if (setRegs(pid, &regs) != 0)
+    return 1;
+
+  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
+  {
+    perror("ptrace SINGLESTEP failed");
+    return 1;
+  }
+
+  int status;
+
+  while (waitpid(pid, &status, 0) == -1)
+  {
+    if (errno == EINTR)
+      continue;
+
+    perror("waitpid");
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+
+  if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+  {
+    fprintf(stderr, "Unexpected tracee state after munmap syscall\n");
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+
+  if (getRegisters(pid, &regs) != 0)
+  {
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+
+  long result = (long)regs.rax;
+
+  // munmap returns 0 on success.
+  if (result != 0)
+  {
+    if (result < 0 && result >= -4095)
+    {
+      fprintf(stderr,
+              "remote munmap failed: %s\n",
+              strerror(-result));
+    }
+    else
+    {
+      fprintf(stderr,
+              "remote munmap returned unexpected value: %ld\n",
+              result);
+    }
+
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+
+  if (setRegs(pid, &original_regs) != 0)
+    return 1;
+
+  return 0;
+}
 
 int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
 {
@@ -25,19 +139,22 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
   snprintf(maps_path, sizeof(maps_path), "/proc/%d/maps", pid);
   maps_file = fopen(maps_path, "r");
 
-  if (maps_file == NULL) {
+  if (maps_file == NULL)
+  {
     perror("Failed to open maps");
     return 1;
   }
 
-  while (fgets(line, sizeof(line), maps_file)) {
+  while (fgets(line, sizeof(line), maps_file))
+  {
     if (sscanf(line, "%lx-%lx %s", &start, &end, perms) != 3)
       continue;
 
     if (perms[2] != 'x')
       continue;
 
-    for (unsigned long addr = start; addr < end - 1; addr++) {
+    for (unsigned long addr = start; addr < end - 1; addr++)
+    {
       unsigned char buf[2];
       errno = 0;
 
@@ -48,7 +165,8 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
       buf[0] = val & 0xFF;
       buf[1] = (val >> 8) & 0xFF;
 
-      if (buf[0] == 0x0f && buf[1] == 0x05) {
+      if (buf[0] == 0x0f && buf[1] == 0x05)
+      {
         *syscall_addr = addr;
         fclose(maps_file);
         printf("Found syscall instruction at 0x%lx\n", addr);
@@ -75,13 +193,15 @@ int executeSyscall(pid_t pid, unsigned long syscall_addr)
   if (setRegs(pid, &regs) != 0)
     return 1;
 
-  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1) {
+  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
+  {
     perror("ptrace SINGLESTEP failed");
     return 1;
   }
 
   int status;
-  if (waitpid(pid, &status, 0) == -1) {
+  if (waitpid(pid, &status, 0) == -1)
+  {
     perror("waitpid");
     return 1;
   }
@@ -111,15 +231,20 @@ int loadPayloadFile(const char *path, unsigned char **payload,
   }
 
   *payload_size = (size_t)file_size;
-  *payload = malloc(*payload_size);
+  // Allocate space for the payload plus a 2-byte NOP prefix.
+  *payload = malloc(*payload_size + 2);
   if (*payload == NULL)
   {
     fprintf(stderr, "Error: Memory allocation failed\n");
     fclose(file);
     return 1;
   }
+  // Prepend two NOP instructions without modifying the file contents.
+  (*payload)[0] = 0x90;
+  (*payload)[1] = 0x90;
 
-  if (fread(*payload, 1, *payload_size, file) != *payload_size)
+  // *payload + 2  : the original file data is preserved and shifted by two bytes in memory
+  if (fread(*payload + 2, 1, *payload_size, file) != *payload_size)
   {
     fprintf(stderr, "Error: Failed to read complete payload file\n");
     free(*payload);
@@ -128,34 +253,8 @@ int loadPayloadFile(const char *path, unsigned char **payload,
     return 1;
   }
 
-  fclose(file);
-  return 0;
-}
-
-int add2NopTOPayload(unsigned char **payload, size_t *payload_size)
-{
-  unsigned char *expanded;
-
-  if (payload == NULL || *payload == NULL || payload_size == NULL ||
-      *payload_size > (size_t)-1 - 2)
-  {
-    fprintf(stderr, "Error: Invalid payload or payload size\n");
-    return 1;
-  }
-
-  expanded = realloc(*payload, *payload_size + 2);
-  if (expanded == NULL)
-  {
-    fprintf(stderr, "Error: Failed to expand payload for NOP prefix\n");
-    return 1;
-  }
-
-  memmove(expanded + 2, expanded, *payload_size);
-  expanded[0] = 0x90;
-  expanded[1] = 0x90;
-
-  *payload = expanded;
   *payload_size += 2;
+  fclose(file);
   return 0;
 }
 
@@ -164,48 +263,98 @@ int remoteMmap(pid_t pid, size_t size, unsigned long *address)
   struct user_regs_struct regs, original_regs;
   unsigned long syscall_addr;
 
-  // Save original registers
   if (getRegisters(pid, &original_regs) != 0)
     return 1;
 
-  // Find a syscall instruction to use
   if (findSyscallInstruction(pid, &syscall_addr) != 0)
     return 1;
 
-  // Prepare registers for mmap syscall
+  // Preserve all register values and modify only
+  // the registers required for the mmap syscall.
   regs = original_regs;
+  
+  // Set up the mmap syscall according to the x86-64 Linux syscall ABI.
   regs.rax = SYS_mmap;
-  regs.rdi = 0;
-  regs.rsi = size;
+  regs.rdi = 0;    // addr = NULL
+  regs.rsi = size; // requested mapping size
   regs.rdx = PROT_READ | PROT_WRITE | PROT_EXEC;
   regs.r10 = MAP_PRIVATE | MAP_ANONYMOUS;
-  regs.r8 = -1;
-  regs.r9 = 0;
+  regs.r8 = -1; // fd = -1 for anonymous mapping
+  regs.r9 = 0;  // offset = 0
+
+  // Force execution to start exactly at a `syscall` instruction.
   regs.rip = syscall_addr;
 
   if (setRegs(pid, &regs) != 0)
     return 1;
 
-  // Execute the syscall instruction
-  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1) {
+  // Execute exactly one instruction.
+  // Since RIP points directly at the `syscall` instruction,
+  // PTRACE_SINGLESTEP executes the syscall and stops the tracee
+  // again immediately after returning to user space.
+  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
+  {
     perror("ptrace SINGLESTEP failed");
     return 1;
   }
 
   int status;
-  if (waitpid(pid, &status, 0) == -1) {
+  if (waitpid(pid, &status, 0) == -1)
+  {
     perror("waitpid");
     return 1;
   }
 
-  // Get the return value from rax (the address returned by mmap)
-  if (getRegisters(pid, &regs) != 0)
+  // A successful single-step should stop the tracee with SIGTRAP.
+  if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+  {
+    fprintf(stderr,
+            "Unexpected tracee state after mmap syscall\n");
+
+    setRegs(pid, &original_regs);
     return 1;
+  }
+  if (getRegisters(pid, &regs) != 0)
+  {
+    return 1;
+  }
+
+  // Linux syscalls return their raw result in RAX.
+  //
+  // On success, mmap returns the address of the new mapping.
+  //
+  // On failure, Linux does not return -1 directly at the raw
+  // syscall level. Instead, the kernel returns the negative errno
+  // value, for example:
+  //
+  //   -ENOMEM
+  //   -EINVAL
+  //   -EACCES
+  //
+  // Linux reserves errno value,
+  // therefore raw syscall return values in the range
+  // [-4095, -1] represent failures.
+  //
+  // Values outside that range are not treated as errno results.
+  long result = (long)regs.rax;
+
+  if (result < 0 && result >= -4095)
+  {
+    fprintf(stderr,
+            "remote mmap failed: %s\n",
+            strerror(-result));
+
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+
+  // mmap succeeded, so RAX contains the mapped address.
   *address = regs.rax;
 
   printf("DEBUG: mmap returned 0x%lx\n", *address);
 
-  // Restore original registers
+  // Restore the tracee's original register state so that it can
+  // continue from where it was interrupted.
   if (setRegs(pid, &original_regs) != 0)
     return 1;
 
@@ -217,15 +366,12 @@ int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection
   struct user_regs_struct regs, original_regs;
   unsigned long syscall_addr;
 
-  // Save original registers
   if (getRegisters(pid, &original_regs) != 0)
     return 1;
 
-  // Find a syscall instruction to use
   if (findSyscallInstruction(pid, &syscall_addr) != 0)
     return 1;
 
-  // Prepare registers for mprotect syscall
   regs = original_regs;
   regs.rax = SYS_mprotect;
   regs.rdi = address;
@@ -236,81 +382,52 @@ int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection
   if (setRegs(pid, &regs) != 0)
     return 1;
 
-  // Execute the syscall instruction
-  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1) {
+  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
+  {
     perror("ptrace SINGLESTEP failed");
     return 1;
   }
 
   int status;
-  if (waitpid(pid, &status, 0) == -1) {
+  if (waitpid(pid, &status, 0) == -1)
+  {
     perror("waitpid");
     return 1;
   }
 
-  // Restore original registers
-  if (setRegs(pid, &original_regs) != 0)
-    return 1;
-
-  return 0;
-}
-int validateMemoryPermissions(pid_t pid, unsigned long address, size_t size)
-{
-  char maps_path[256];
-  FILE *maps_file;
-  char line[512];
-  unsigned long start, end;
-  char perms[5];
-  int has_read = 0, has_write = 0, has_exec = 0;
-
-  snprintf(maps_path, sizeof(maps_path), "/proc/%d/maps", pid);
-  maps_file = fopen(maps_path, "r");
-  if (!maps_file) {
-    perror("Failed to open /proc/pid/maps");
+  if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+  {
+    fprintf(stderr, "Unexpected tracee state after mprotect syscall\n");
+    setRegs(pid, &original_regs);
     return 1;
   }
 
-  printf("\n📋 VALIDATING MEMORY PERMISSIONS:\n");
-  printf("   Target address: 0x%016lx\n", address);
-  printf("   Size: %zu bytes\n", size);
-  printf("   Expected: r-xp (READ | EXEC)\n\n");
+  if (getRegisters(pid, &regs) != 0)
+    return 1;
 
-  while (fgets(line, sizeof(line), maps_file)) {
-    if (sscanf(line, "%lx-%lx %s", &start, &end, perms) == 3) {
-      if (address >= start && address < end) {
-        printf("   ✓ Found in maps:\n");
-        printf("     Address range: 0x%lx - 0x%lx\n", start, end);
-        printf("     Permissions: %s\n", perms);
+  long result = (long)regs.rax;
 
-        has_read = (perms[0] == 'r');
-        has_write = (perms[1] == 'w');
-        has_exec = (perms[2] == 'x');
-
-        printf("     Read:  %s ✓\n", has_read ? "YES" : "NO ❌");
-        printf("     Write: %s ✓\n", has_write ? "YES" : "NO ❌");
-        printf("     Exec:  %s %s\n", has_exec ? "YES" : "NO", has_exec ? "✓" : "❌");
-
-        fclose(maps_file);
-
-        if (!has_exec) {
-          printf("\n   ❌ CRITICAL: Memory is NOT executable!\n");
-          printf("   This is why the payload is crashing!\n\n");
-          return 1;
-        }
-
-        if (!has_read || !has_write) {
-          printf("\n   ⚠️  WARNING: Missing read or write permissions!\n\n");
-        }
-
-        printf("   ✓ All required permissions are set!\n\n");
-        return 0;
-      }
+  // mprotect returns 0 on success.
+  // Raw Linux syscall errors are returned as negative errno values.
+  if (result != 0)
+  {
+    if (result < 0 && result >= -4095)
+    {
+      fprintf(stderr,
+              "remote mprotect failed: %s\n",
+              strerror(-result));
     }
-  }
+    else
+    {
+      fprintf(stderr,
+              "remote mprotect returned unexpected value: %ld\n",
+              result);
+    }
 
-  fclose(maps_file);
-  printf("   ❌ Address 0x%lx not found in /proc/%d/maps!\n", address, pid);
-  return 1;
+    setRegs(pid, &original_regs);
+    return 1;
+  }
+  return 0;
 }
 
 int processContinue(pid_t pid)
@@ -331,18 +448,22 @@ int singleStepPayload(pid_t pid, int max_steps)
   printf("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
   printf("╔════════════════════════════════════════════════════════════════╗\n");
 
-  for (int step = 0; step < max_steps; step++) {
-    if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1) {
+  for (int step = 0; step < max_steps; step++)
+  {
+    if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
+    {
       perror("ptrace SINGLESTEP failed");
       return 1;
     }
 
-    if (waitpid(pid, &status, 0) == -1) {
+    if (waitpid(pid, &status, 0) == -1)
+    {
       perror("waitpid failed");
       return 1;
     }
 
-    if (getRegisters(pid, &regs) != 0) {
+    if (getRegisters(pid, &regs) != 0)
+    {
       printf("Failed to get registers\n");
       return 1;
     }
@@ -350,22 +471,26 @@ int singleStepPayload(pid_t pid, int max_steps)
     printf("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
            step, regs.rip, regs.rax, regs.rsp);
 
-    if (WIFEXITED(status)) {
+    if (WIFEXITED(status))
+    {
       printf("║ ✓ Process exited with code: %d\n", WEXITSTATUS(status));
       printf("╚════════════════════════════════════════════════════════════════╝\n");
       return 0;
     }
 
-    if (WIFSIGNALED(status)) {
+    if (WIFSIGNALED(status))
+    {
       int sig = WTERMSIG(status);
       printf("║ ❌ Process terminated by signal: %d at step %d\n", sig, step);
       printf("╚════════════════════════════════════════════════════════════════╝\n");
       return 1;
     }
 
-    if (WIFSTOPPED(status)) {
+    if (WIFSTOPPED(status))
+    {
       int sig = WSTOPSIG(status);
-      if (sig != SIGTRAP) {
+      if (sig != SIGTRAP)
+      {
         printf("║ ❌ Process stopped by signal: %d at step %d\n", sig, step);
         printf("╚════════════════════════════════════════════════════════════════╝\n");
         return 1;
@@ -383,16 +508,22 @@ int waitForProcessStop(pid_t pid)
   int status;
   pid_t result = waitpid(pid, &status, 0);
 
-  if (result == -1) {
+  if (result == -1)
+  {
     perror("waitpid failed");
     return 1;
   }
 
-  if (WIFEXITED(status)) {
+  if (WIFEXITED(status))
+  {
     printf("Process %d exited with code: %d\n", pid, WEXITSTATUS(status));
-  } else if (WIFSIGNALED(status)) {
+  }
+  else if (WIFSIGNALED(status))
+  {
     printf("Process %d terminated by signal: %d\n", pid, WTERMSIG(status));
-  } else if (WIFSTOPPED(status)) {
+  }
+  else if (WIFSTOPPED(status))
+  {
     printf("Process %d stopped by signal: %d\n", pid, WSTOPSIG(status));
   }
 
@@ -401,45 +532,94 @@ int waitForProcessStop(pid_t pid)
 
 int attachToProcess(pid_t pid)
 {
-  if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) == -1)
+  if (ptrace(PTRACE_SEIZE, pid, NULL, 0) == -1)
   {
-    perror("ptrace ATTACH failed");
+    perror("PTRACE_SEIZE");
+    return 1;
+  }
+
+  if (ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == -1)
+  {
+    perror("PTRACE_INTERRUPT");
+
+    // Best-effort cleanup after a successful seize.
+    ptrace(PTRACE_DETACH, pid, NULL, NULL);
     return 1;
   }
 
   int status;
-  if (waitpid(pid, &status, 0) == -1) {
+
+  while (waitpid(pid, &status, 0) == -1)
+  {
+    if (errno == EINTR)
+      continue;
+
     perror("waitpid");
+
+    // Best-effort cleanup.
+    ptrace(PTRACE_DETACH, pid, NULL, NULL);
     return 1;
   }
+
+  if (!WIFSTOPPED(status))
+  {
+    fprintf(stderr, "Tracee did not stop\n");
+
+    ptrace(PTRACE_DETACH, pid, NULL, NULL);
+    return 1;
+  }
+
   return 0;
 }
 
-int writePayloadToProcess(pid_t pid, const unsigned char *payload,
-                          size_t payload_size, unsigned long address)
+int writePayloadToProcess(pid_t pid,
+                          const unsigned char *payload,
+                          size_t payload_size,
+                          unsigned long address)
 {
-  for (size_t i = 0; i < payload_size; i += sizeof(long))
-  {
-    long word = 0;
-    size_t remaining = payload_size - i;
-    size_t count = remaining < sizeof(word) ? remaining : sizeof(word);
+  struct iovec local_iov = {
+      .iov_base = (void *)payload,
+      .iov_len = payload_size};
 
-    memcpy(&word, payload + i, count);
-    if (ptrace(PTRACE_POKETEXT, pid, address + i, word) == -1)
-    {
-      perror("ptrace POKETEXT failed");
-      return 1;
-    }
+  struct iovec remote_iov = {
+      .iov_base = (void *)address,
+      .iov_len = payload_size};
+
+  ssize_t written = process_vm_writev(
+      pid,
+      &local_iov,
+      1,
+      &remote_iov,
+      1,
+      0);
+
+  if (written == -1)
+  {
+    perror("process_vm_writev failed");
+    return 1;
   }
+
+  if ((size_t)written != payload_size)
+  {
+    fprintf(stderr,
+            "process_vm_writev performed a partial write: "
+            "%zd/%zu bytes\n",
+            written,
+            payload_size);
+    return 1;
+  }
+
   return 0;
 }
 
 int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_t size)
 {
   size_t bytes_read = 0;
-  while (bytes_read < size) {
+  while (bytes_read < size)
+  {
     long word = ptrace(PTRACE_PEEKTEXT, pid, addr + bytes_read, NULL);
-    if (word == -1 && errno != 0) {
+    if (word == -1 && errno != 0)
+    {
       perror("ptrace PEEKTEXT failed");
       return 1;
     }
@@ -455,12 +635,14 @@ int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_
 void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size)
 {
   unsigned char *remote_buffer = malloc(payload_size);
-  if (!remote_buffer) {
+  if (!remote_buffer)
+  {
     fprintf(stderr, "Failed to allocate buffer for remote memory\n");
     return;
   }
 
-  if (readRemoteMemory(pid, address, remote_buffer, payload_size) != 0) {
+  if (readRemoteMemory(pid, address, remote_buffer, payload_size) != 0)
+  {
     fprintf(stderr, "Failed to read remote memory\n");
     free(remote_buffer);
     return;
@@ -478,26 +660,37 @@ void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size)
 
   const size_t BYTES_PER_ROW = 16;
 
-  for (size_t i = 0; i < payload_size; i += BYTES_PER_ROW) {
+  for (size_t i = 0; i < payload_size; i += BYTES_PER_ROW)
+  {
     printf("║ 0x%016lx │ ", address + i);
 
-    for (size_t j = 0; j < BYTES_PER_ROW; j++) {
-      if (i + j < payload_size) {
+    for (size_t j = 0; j < BYTES_PER_ROW; j++)
+    {
+      if (i + j < payload_size)
+      {
         printf("%02x ", remote_buffer[i + j]);
-      } else {
+      }
+      else
+      {
         printf("   ");
       }
-      if (j == 7) printf("  ");
+      if (j == 7)
+        printf("  ");
     }
 
     printf("│ ");
 
-    for (size_t j = 0; j < BYTES_PER_ROW; j++) {
-      if (i + j < payload_size) {
+    for (size_t j = 0; j < BYTES_PER_ROW; j++)
+    {
+      if (i + j < payload_size)
+      {
         unsigned char c = remote_buffer[i + j];
-        if (c >= 32 && c < 127) {
+        if (c >= 32 && c < 127)
+        {
           printf("%c", c);
-        } else {
+        }
+        else
+        {
           printf(".");
         }
       }
@@ -530,12 +723,14 @@ void printAllRegisters(struct user_regs_struct *regs)
 void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes)
 {
   unsigned char *stack_data = malloc(num_bytes);
-  if (!stack_data) {
+  if (!stack_data)
+  {
     fprintf(stderr, "Failed to allocate buffer for stack\n");
     return;
   }
 
-  if (readRemoteMemory(pid, rsp, stack_data, num_bytes) != 0) {
+  if (readRemoteMemory(pid, rsp, stack_data, num_bytes) != 0)
+  {
     fprintf(stderr, "Failed to read remote stack\n");
     free(stack_data);
     return;
@@ -546,26 +741,37 @@ void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes)
   printf("╠════════════════════════════════════════════════════════════════╣\n");
 
   const size_t BYTES_PER_ROW = 16;
-  for (size_t i = 0; i < num_bytes; i += BYTES_PER_ROW) {
+  for (size_t i = 0; i < num_bytes; i += BYTES_PER_ROW)
+  {
     printf("║ 0x%016lx │ ", rsp + i);
 
-    for (size_t j = 0; j < BYTES_PER_ROW; j++) {
-      if (i + j < num_bytes) {
+    for (size_t j = 0; j < BYTES_PER_ROW; j++)
+    {
+      if (i + j < num_bytes)
+      {
         printf("%02x ", stack_data[i + j]);
-      } else {
+      }
+      else
+      {
         printf("   ");
       }
-      if (j == 7) printf("  ");
+      if (j == 7)
+        printf("  ");
     }
 
     printf("│ ");
 
-    for (size_t j = 0; j < BYTES_PER_ROW; j++) {
-      if (i + j < num_bytes) {
+    for (size_t j = 0; j < BYTES_PER_ROW; j++)
+    {
+      if (i + j < num_bytes)
+      {
         unsigned char c = stack_data[i + j];
-        if (c >= 32 && c < 127) {
+        if (c >= 32 && c < 127)
+        {
           printf("%c", c);
-        } else {
+        }
+        else
+        {
           printf(".");
         }
       }
@@ -621,129 +827,5 @@ int parsePid(pid_t *pid, char **argv)
     return 1;
   }
   *pid = (pid_t)parsed_pid;
-  return 0;
-}
-
-int main(int argc, char **argv)
-{
-  pid_t pid;
-  unsigned long address = 0;
-  unsigned char *payload = NULL;
-  size_t payload_size;
-  struct user_regs_struct regs;
-  long rip_offset = 2;
-
-  if (argc < 3 || argc > 4)
-  {
-    fprintf(stderr, "Usage: %s <payload.bin> <pid> [rip_offset]\n", argv[0]);
-    fprintf(stderr, "  rip_offset: Instruction pointer offset (default: 2, skip 2 NOPs)\n");
-    return 1;
-  }
-
-  if (argc == 4)
-  {
-    rip_offset = strtol(argv[3], NULL, 0);
-    printf("Using custom RIP offset: %ld (0x%lx)\n", rip_offset, rip_offset);
-  } else {
-    printf("Using default RIP offset: %ld (0x%lx)\n", rip_offset, rip_offset);
-  }
-
-  if (loadPayloadFile(argv[1], &payload, &payload_size) != 0)
-    return 1;
-
-    printf("payload loaded from %s, size: %zu bytes\n", argv[1], payload_size);
-    
-  if (add2NopTOPayload(&payload, &payload_size) != 0)
-  {
-    free(payload);
-    return 1;
-  }
-
-  if (parsePid(&pid, argv) != 0)
-  {
-    free(payload);
-    return 1;
-  }
-  
-
-  if (attachToProcess(pid) != 0) {
-    fprintf(stderr, "Failed to attach to process\n");
-    return 1;
-  }
-  printf("Attached to process %d\n", pid);
-
-  if (remoteMmap(pid, payload_size, &address) != 0) {
-    fprintf(stderr, "Failed to allocate memory in remote process\n");
-    return 1;
-  }
-  printf("Allocated memory at address 0x%lx\n", address);
-
-  if (remoteMprotect(pid, address, payload_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-    fprintf(stderr, "Failed to set memory protection\n");
-    return 1;
-  }
-  printf("Set memory protection to PROT_READ | PROT_WRITE | PROT_EXEC\n");
-
-  if (validateMemoryPermissions(pid, address, payload_size) != 0) {
-    fprintf(stderr, "Memory permissions validation FAILED!\n");
-    detachFromProcess(pid);
-    free(payload);
-    return 1;
-  }
-
-  logProcessInfo(pid, address, payload_size);
-
-  if (writePayloadToProcess(pid, payload, payload_size, address) != 0) {
-    fprintf(stderr, "Failed to write payload\n");
-    return 1;
-  }
-  printf("Payload written to process memory\n");
-
-  logProcessInfo(pid, address, payload_size);
-
-  if (getRegisters(pid, &regs) != 0) {
-    fprintf(stderr, "Failed to get registers\n");
-    return 1;
-  }
-  printf("Retrieved registers\n");
-  regs.rip = address + rip_offset;
-
-  if (setRegs(pid, &regs) != 0) {
-    fprintf(stderr, "Failed to set registers\n");
-    return 1;
-  }
-  printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
-
-  struct user_regs_struct verify_regs;
-  if (getRegisters(pid, &verify_regs) != 0) {
-    fprintf(stderr, "Failed to verify registers\n");
-    return 1;
-  }
-
-  printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
-  printf("   Expected RIP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
-  printf("   Actual RIP:   0x%016lx\n", verify_regs.rip);
-  if (verify_regs.rip != address + rip_offset) {
-    printf("   ⚠️  RIP offset mismatch (kernel may adjust on single-step)\n\n");
-  } else {
-    printf("   ✓ RIP correctly set\n\n");
-  }
-
-  printAllRegisters(&verify_regs);
-  printRemoteStack(pid, verify_regs.rsp, 256);
-
-  if (singleStepPayload(pid, payload_size) != 0) {
-    fprintf(stderr, "Payload execution failed or completed\n");
-  }
-
-  if (detachFromProcess(pid) != 0) {
-    fprintf(stderr, "Failed to detach from process\n");
-    return 1;
-  }
-  printf("\nDetached from process %d\n", pid);
-
-  printf("Injection complete for PID %d\n", pid);
-  free(payload);
-
   return 0;
 }
