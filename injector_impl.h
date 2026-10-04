@@ -22,6 +22,7 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr);
 int executeSyscall(pid_t pid, unsigned long syscall_addr);
 int loadPayloadFile(const char *path, unsigned char **payload, size_t *payload_size);
 int remoteMmap(pid_t pid, size_t size, unsigned long *address);
+int remoteMunmap(pid_t pid, unsigned long address, size_t size);
 int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection);
 int processContinue(pid_t pid);
 int singleStepPayload(pid_t pid, int max_steps);
