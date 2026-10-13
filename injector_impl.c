@@ -214,6 +214,8 @@ int loadPayloadFile(const char *path, unsigned char **payload,
 {
   FILE *file = fopen(path, "rb");
   long file_size;
+  unsigned char *buffer = NULL;
+  int result = 1;
 
   if (file == NULL)
   {
@@ -226,36 +228,38 @@ int loadPayloadFile(const char *path, unsigned char **payload,
       fseek(file, 0, SEEK_SET) != 0)
   {
     fprintf(stderr, "Error: Failed to determine payload size\n");
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
 
   *payload_size = (size_t)file_size;
   // Allocate space for the payload plus a 2-byte NOP prefix.
-  *payload = malloc(*payload_size + 2);
-  if (*payload == NULL)
+  buffer = malloc(*payload_size + 2);
+  if (buffer == NULL)
   {
     fprintf(stderr, "Error: Memory allocation failed\n");
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
   // Prepend two NOP instructions without modifying the file contents.
-  (*payload)[0] = 0x90;
-  (*payload)[1] = 0x90;
+  buffer[0] = 0x90;
+  buffer[1] = 0x90;
 
-  // *payload + 2  : the original file data is preserved and shifted by two bytes in memory
-  if (fread(*payload + 2, 1, *payload_size, file) != *payload_size)
+  // buffer + 2  : the original file data is preserved and shifted by two bytes in memory
+  if (fread(buffer + 2, 1, *payload_size, file) != *payload_size)
   {
     fprintf(stderr, "Error: Failed to read complete payload file\n");
-    free(*payload);
-    *payload = NULL;
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
 
   *payload_size += 2;
+  // Transfer ownership of the buffer to the caller; skip the free below.
+  *payload = buffer;
+  buffer = NULL;
+  result = 0;
+
+cleanup:
+  free(buffer);
   fclose(file);
-  return 0;
+  return result;
 }
 
 int remoteMmap(pid_t pid, size_t size, unsigned long *address)

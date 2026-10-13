@@ -23,6 +23,7 @@ int main(int argc, char **argv)
   size_t payload_size;
   struct user_regs_struct regs;
   long rip_offset = 2;
+  int result = 1;
 
   if (argc < 3 || argc > 4)
   {
@@ -43,7 +44,7 @@ int main(int argc, char **argv)
 
   if (loadPayloadFile(argv[1], &payload, &payload_size) != 0)
   {
-    return 1;
+    goto cleanup;
   }
   ctx.payload = payload;
 
@@ -51,15 +52,13 @@ int main(int argc, char **argv)
 
   if (parsePid(&pid, argv) != 0)
   {
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   if (attachToProcess(pid) != 0)
   {
     fprintf(stderr, "Failed to attach to process\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   ctx.pid = pid;
@@ -70,8 +69,7 @@ int main(int argc, char **argv)
   if (remoteMmap(pid, payload_size, &address) != 0)
   {
     fprintf(stderr, "Failed to allocate memory in remote process\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   ctx.remote_address = address;
@@ -84,8 +82,7 @@ int main(int argc, char **argv)
   if (writePayloadToProcess(pid, payload, payload_size, address) != 0)
   {
     fprintf(stderr, "Failed to write payload\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
   printf("Payload written to process memory\n");
 
@@ -94,8 +91,7 @@ int main(int argc, char **argv)
   if (getRegisters(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to get registers\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
   printf("Retrieved registers\n");
   regs.rip = address + rip_offset;
@@ -103,8 +99,7 @@ int main(int argc, char **argv)
   if (setRegs(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to set registers\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
   printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
 
@@ -112,8 +107,7 @@ int main(int argc, char **argv)
   if (getRegisters(pid, &verify_regs) != 0)
   {
     fprintf(stderr, "Failed to verify registers\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
@@ -134,11 +128,13 @@ int main(int argc, char **argv)
   if (singleStepPayload(pid, payload_size) != 0)
   {
     fprintf(stderr, "Payload execution failed or completed\n");
-    destroyInjectorContext(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   printf("Injection complete for PID %d\n", pid);
+  result = 0;
+
+cleanup:
   destroyInjectorContext(&ctx);
-  return 0;
+  return result;
 }
