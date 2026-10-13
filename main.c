@@ -51,14 +51,14 @@ int main(int argc, char **argv)
 
   if (parsePid(&pid, argv) != 0)
   {
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
 
   if (attachToProcess(pid) != 0)
   {
     fprintf(stderr, "Failed to attach to process\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
 
@@ -70,7 +70,7 @@ int main(int argc, char **argv)
   if (remoteMmap(pid, payload_size, &address) != 0)
   {
     fprintf(stderr, "Failed to allocate memory in remote process\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
 
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
   if (writePayloadToProcess(pid, payload, payload_size, address) != 0)
   {
     fprintf(stderr, "Failed to write payload\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
   printf("Payload written to process memory\n");
@@ -94,7 +94,7 @@ int main(int argc, char **argv)
   if (getRegisters(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to get registers\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
   printf("Retrieved registers\n");
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
   if (setRegs(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to set registers\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
   printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
@@ -112,7 +112,7 @@ int main(int argc, char **argv)
   if (getRegisters(pid, &verify_regs) != 0)
   {
     fprintf(stderr, "Failed to verify registers\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
 
@@ -134,11 +134,11 @@ int main(int argc, char **argv)
   if (singleStepPayload(pid, payload_size) != 0)
   {
     fprintf(stderr, "Payload execution failed or completed\n");
-    cleanup(&ctx);
+    destroyInjectorContext(&ctx);
     return 1;
   }
 
   printf("Injection complete for PID %d\n", pid);
-  cleanup(&ctx);
+  destroyInjectorContext(&ctx);
   return 0;
 }

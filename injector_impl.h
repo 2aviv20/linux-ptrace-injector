@@ -17,7 +17,7 @@ typedef struct
 } InjectorContext;
 
 
-void cleanup(InjectorContext *ctx);
+void destroyInjectorContext(InjectorContext *ctx);
 int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr);
 int executeSyscall(pid_t pid, unsigned long syscall_addr);
 int loadPayloadFile(const char *path, unsigned char **payload, size_t *payload_size);

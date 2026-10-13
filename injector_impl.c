@@ -16,7 +16,7 @@
 
 #include "injector_impl.h"
 
-void cleanup(InjectorContext *ctx)
+void destroyInjectorContext(InjectorContext *ctx)
 {
   if (ctx->attached && ctx->remote_allocated)
   {
