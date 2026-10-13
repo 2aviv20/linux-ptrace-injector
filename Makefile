@@ -36,4 +36,10 @@ $(BIN_DIR)/flag.txt: $(SRC_DIR)/flag.txt | $(BIN_DIR)
 clean:
 	rm -rf $(BIN_DIR)
 
-.PHONY: all clean
+$(BIN_DIR)/attach_test: tests/attach_test.c injector_impl.c injector_impl.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -o $@ tests/attach_test.c -Wl,--wrap=ptrace -Wl,--wrap=waitpid $(LDFLAGS)
+
+test: $(BIN_DIR)/attach_test
+	./$(BIN_DIR)/attach_test
+
+.PHONY: all clean test

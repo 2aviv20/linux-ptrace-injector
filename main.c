@@ -73,14 +73,11 @@ int main(int argc, char **argv)
     goto cleanup;
   }
 
-  if (attachToProcess(pid) != 0)
+  if (attachToProcess(&ctx, pid) != 0)
   {
     fprintf(stderr, "Failed to attach to process\n");
     goto cleanup;
   }
-
-  ctx.pid = pid;
-  ctx.attached = 1;
 
   printf("Attached to process %d\n", pid);
 

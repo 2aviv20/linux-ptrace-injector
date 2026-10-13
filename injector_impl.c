@@ -39,12 +39,11 @@ void destroyInjectorContext(InjectorContext *ctx)
 
   if (ctx->attached)
   {
-    if (detachFromProcess(ctx->pid) != 0)
+    if (detachFromProcess(ctx) != 0)
     {
       fprintf(stderr, "Failed to detach from process\n");
     }
 
-    ctx->attached = 0;
   }
 
   free(ctx->payload);
@@ -437,13 +436,15 @@ int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection
   return 0;
 }
 
-int processContinue(pid_t pid)
+int processContinue(InjectorContext *ctx)
 {
-  if (ptrace(PTRACE_CONT, pid, NULL, NULL) == -1)
+  if (ptrace(PTRACE_CONT, ctx->pid, NULL,
+             (void *)(long)ctx->pending_signal) == -1)
   {
     perror("ptrace CONT failed");
     return 1;
   }
+  ctx->pending_signal = 0;
   return 0;
 }
 
@@ -536,46 +537,80 @@ int waitForProcessStop(pid_t pid)
   return 0;
 }
 
-int attachToProcess(pid_t pid)
+/* GETSIGINFO is only meaningful after excluding event and syscall stops. */
+static enum StopReason classifyAttachStop(int status, const siginfo_t *info)
 {
-  if (ptrace(PTRACE_SEIZE, pid, NULL, 0) == -1)
+  if (WIFEXITED(status))
+    return STOP_REASON_EXITED;
+  if (WIFSIGNALED(status))
+    return STOP_REASON_SIGNALED;
+  if (!WIFSTOPPED(status))
+    return STOP_REASON_UNKNOWN;
+  unsigned int event = (unsigned int)status >> 16;
+  if (event == PTRACE_EVENT_STOP && WSTOPSIG(status) == SIGTRAP)
+    return STOP_REASON_INTERRUPT;
+  if (event != 0)
+    return STOP_REASON_PTRACE_EVENT;
+  if (WSTOPSIG(status) == (SIGTRAP | 0x80))
+    return STOP_REASON_UNKNOWN;
+  if (!info || (WSTOPSIG(status) == SIGTRAP && info->si_code == TRAP_TRACE))
+    return STOP_REASON_UNKNOWN;
+  return STOP_REASON_SIGNAL_DELIVERY;
+}
+
+int attachToProcess(InjectorContext *ctx, pid_t pid)
+{
+  if (ptrace(PTRACE_SEIZE, pid, NULL, NULL) == -1)
   {
     perror("PTRACE_SEIZE");
     return 1;
   }
+  ctx->pid = pid;
+  ctx->attached = 1;
+  ctx->pending_signal = 0;
 
-  if (ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == -1)
+  while (1)
   {
-    perror("PTRACE_INTERRUPT");
-
-    // Best-effort cleanup after a successful seize.
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
+    if (ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == -1)
+    {
+      perror("PTRACE_INTERRUPT");
+      return 1;
+    }
+    int status;
+    while (waitpid(pid, &status, 0) == -1)
+    {
+      if (errno == EINTR)
+        continue;
+      perror("waitpid");
+      return 1;
+    }
+    enum StopReason stop = classifyAttachStop(status, NULL);
+    siginfo_t info;
+    if (WIFSTOPPED(status) && ((unsigned int)status >> 16) == 0 &&
+        WSTOPSIG(status) != (SIGTRAP | 0x80))
+      stop = classifyAttachStop(status,
+          ptrace(PTRACE_GETSIGINFO, pid, NULL, &info) == 0 ? &info : NULL);
+    switch (stop)
+    {
+    case STOP_REASON_INTERRUPT:
+      return 0;
+    case STOP_REASON_SIGNAL_DELIVERY:
+      ctx->pending_signal = WSTOPSIG(status);
+      /* Deliver with original registers intact; retain on restart failure. */
+      if (processContinue(ctx) != 0)
+        return 1;
+      break;
+    case STOP_REASON_EXITED:
+    case STOP_REASON_SIGNALED:
+      ctx->attached = 0;
+      fprintf(stderr, "Tracee terminated during attach\n");
+      return 1;
+    case STOP_REASON_PTRACE_EVENT:
+    case STOP_REASON_UNKNOWN:
+      fprintf(stderr, "Unexpected ptrace stop during attach\n");
+      return 1;
+    }
   }
-
-  int status;
-
-  while (waitpid(pid, &status, 0) == -1)
-  {
-    if (errno == EINTR)
-      continue;
-
-    perror("waitpid");
-
-    // Best-effort cleanup.
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
-  }
-
-  if (!WIFSTOPPED(status))
-  {
-    fprintf(stderr, "Tracee did not stop\n");
-
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
-  }
-
-  return 0;
 }
 
 int writePayloadToProcess(pid_t pid,
@@ -793,13 +828,16 @@ void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes)
   free(stack_data);
 }
 
-int detachFromProcess(pid_t pid)
+int detachFromProcess(InjectorContext *ctx)
 {
-  if (ptrace(PTRACE_DETACH, pid, NULL, NULL) == -1)
+  if (ptrace(PTRACE_DETACH, ctx->pid, NULL,
+             (void *)(long)ctx->pending_signal) == -1)
   {
     perror("ptrace DETACH failed");
     return 1;
   }
+  ctx->pending_signal = 0;
+  ctx->attached = 0;
   return 0;
 }
 
