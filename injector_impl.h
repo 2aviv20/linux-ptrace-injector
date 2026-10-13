@@ -3,6 +3,28 @@
 
 #include <sys/types.h>
 #include <sys/user.h>
+#include <stdio.h>
+
+/*
+ * Diagnostic output helper.
+ *
+ * Verbose progress messages and register/memory dumps are emitted only when
+ * the runtime debug flag is enabled, which the `-debug` command-line option
+ * sets (see main()). DEBUG_PRINT evaluates its arguments and prints only when
+ * g_debug is non-zero; diagnostic calls whose work (allocation, remote reads)
+ * should also be skipped are guarded with `if (g_debug)` at the call site.
+ *
+ * Errors (fprintf(stderr, ...), perror) and essential user-facing output do
+ * not use this flag and remain available regardless of -debug.
+ */
+extern int g_debug;
+
+#define DEBUG_PRINT(...)            \
+  do                                \
+  {                                 \
+    if (g_debug)                    \
+      printf(__VA_ARGS__);          \
+  } while (0)
 
 typedef struct
 {

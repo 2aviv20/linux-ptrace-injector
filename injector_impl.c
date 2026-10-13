@@ -16,6 +16,9 @@
 
 #include "injector_impl.h"
 
+/* Runtime diagnostic flag, enabled by the -debug command-line option. */
+int g_debug = 0;
+
 void destroyInjectorContext(InjectorContext *ctx)
 {
   if (ctx->attached && ctx->remote_allocated)
@@ -449,8 +452,8 @@ int singleStepPayload(pid_t pid, int max_steps)
   int status;
   struct user_regs_struct regs;
 
-  printf("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
-  printf("╔════════════════════════════════════════════════════════════════╗\n");
+  DEBUG_PRINT("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
+  DEBUG_PRINT("╔════════════════════════════════════════════════════════════════╗\n");
 
   for (int step = 0; step < max_steps; step++)
   {
@@ -472,21 +475,20 @@ int singleStepPayload(pid_t pid, int max_steps)
       return 1;
     }
 
-    printf("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
+    DEBUG_PRINT("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
            step, regs.rip, regs.rax, regs.rsp);
 
     if (WIFEXITED(status))
     {
-      printf("║ ✓ Process exited with code: %d\n", WEXITSTATUS(status));
-      printf("╚════════════════════════════════════════════════════════════════╝\n");
+      DEBUG_PRINT("║ ✓ Process exited with code: %d\n", WEXITSTATUS(status));
+      DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
       return 0;
     }
 
     if (WIFSIGNALED(status))
     {
-      int sig = WTERMSIG(status);
-      printf("║ ❌ Process terminated by signal: %d at step %d\n", sig, step);
-      printf("╚════════════════════════════════════════════════════════════════╝\n");
+      DEBUG_PRINT("║ ❌ Process terminated by signal: %d at step %d\n", WTERMSIG(status), step);
+      DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
       return 1;
     }
 
@@ -495,15 +497,15 @@ int singleStepPayload(pid_t pid, int max_steps)
       int sig = WSTOPSIG(status);
       if (sig != SIGTRAP)
       {
-        printf("║ ❌ Process stopped by signal: %d at step %d\n", sig, step);
-        printf("╚════════════════════════════════════════════════════════════════╝\n");
+        DEBUG_PRINT("║ ❌ Process stopped by signal: %d at step %d\n", sig, step);
+        DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
         return 1;
       }
     }
   }
 
-  printf("║ ... (max steps reached)\n");
-  printf("╚════════════════════════════════════════════════════════════════╝\n");
+  DEBUG_PRINT("║ ... (max steps reached)\n");
+  DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
   return 0;
 }
 
@@ -636,6 +638,10 @@ int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_
   return 0;
 }
 
+/*
+ * Register and memory dump helpers. These exist purely for diagnostics and
+ * are invoked only when -debug is active; their call sites are guarded to match.
+ */
 void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size)
 {
   unsigned char *remote_buffer = malloc(payload_size);
