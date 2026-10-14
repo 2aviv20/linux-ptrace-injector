@@ -9,6 +9,7 @@ long __real_ptrace(enum __ptrace_request request, ...);
 pid_t __real_waitpid(pid_t pid, int *status, int options);
 static int mock, fail_restart, fail_detach, synchronized_signal;
 static int stops[8], next_stop, restart_count, detach_count, delivered_signal;
+static int observed_usr1_stop, forwarded_usr1;
 
 long __wrap_ptrace(enum __ptrace_request request, ...)
 {
@@ -43,6 +44,8 @@ long __wrap_ptrace(enum __ptrace_request request, ...)
     return 0;
   }
   long result = __real_ptrace(request, pid, addr, data);
+  if (request == PTRACE_CONT && result == 0 && (long)data == SIGUSR1)
+    forwarded_usr1++;
   if (request == PTRACE_SEIZE && result == 0 && synchronized_signal)
   {
     assert(kill(pid, SIGUSR1) == 0);
@@ -57,7 +60,13 @@ long __wrap_ptrace(enum __ptrace_request request, ...)
 pid_t __wrap_waitpid(pid_t pid, int *status, int options)
 {
   if (!mock)
-    return __real_waitpid(pid, status, options);
+  {
+    pid_t result = __real_waitpid(pid, status, options);
+    if (result == pid && WIFSTOPPED(*status) &&
+        WSTOPSIG(*status) == SIGUSR1 && ((unsigned int)*status >> 16) == 0)
+      observed_usr1_stop++;
+    return result;
+  }
   assert(next_stop < 8);
   *status = stops[next_stop++];
   return pid;
@@ -87,19 +96,39 @@ static void unit_tests(void)
 
   mock = 1;
   InjectorContext ctx = {0};
+  stops[0] = interrupt;
+  assert(attachToProcess(&ctx, 123) == 0);
+  assert(next_stop == 1 && restart_count == 0 && ctx.pending_signal == 0);
+  assert(detachFromProcess(&ctx) == 0);
+  assert(delivered_signal == 0);
+  next_stop = detach_count = 0;
   stops[0] = stopped(SIGUSR1, 0);
   stops[1] = interrupt;
   assert(attachToProcess(&ctx, 123) == 0);
   assert(next_stop == 2 && restart_count == 1);
   assert(delivered_signal == SIGUSR1 && ctx.pending_signal == 0);
+  /* A later safe resume must not deliver the already-consumed signal again. */
+  fail_restart = 0;
+  assert(processContinue(&ctx) == 0);
+  assert(delivered_signal == 0);
+  next_stop = restart_count = 0;
+  stops[0] = stopped(SIGUSR1, 0);
+  stops[1] = stopped(SIGUSR1, 0);
+  stops[2] = interrupt;
+  assert(attachToProcess(&ctx, 123) == 0);
+  assert(next_stop == 3 && restart_count == 2 && ctx.pending_signal == 0);
+  assert(detachFromProcess(&ctx) == 0);
+  assert(delivered_signal == 0);
   assert(detachFromProcess(&ctx) == 0);
   assert(delivered_signal == 0 && !ctx.attached);
 
   next_stop = restart_count = detach_count = 0;
   fail_restart = 1;
+  fputs("[expected test diagnostic] ", stderr);
   assert(attachToProcess(&ctx, 123) == 1);
   assert(ctx.pending_signal == SIGUSR1 && ctx.attached);
   fail_detach = 1;
+  fputs("[expected test diagnostic] ", stderr);
   assert(detachFromProcess(&ctx) == 1);
   assert(ctx.pending_signal == SIGUSR1 && ctx.attached);
   fail_detach = 0;
@@ -108,15 +137,18 @@ static void unit_tests(void)
   next_stop = 0;
   stops[0] = stopped(SIGSTOP, PTRACE_EVENT_STOP);
   restart_count = 0;
+  fputs("[expected test diagnostic] ", stderr);
   assert(attachToProcess(&ctx, 123) == 1);
   assert(restart_count == 0 && ctx.pending_signal == 0);
   assert(detachFromProcess(&ctx) == 0);
   next_stop = 0;
   stops[0] = 0;
+  fputs("[expected test diagnostic] ", stderr);
   assert(attachToProcess(&ctx, 123) == 1);
   assert(!ctx.attached && ctx.pending_signal == 0);
   next_stop = 0;
   stops[0] = SIGKILL;
+  fputs("[expected test diagnostic] ", stderr);
   assert(attachToProcess(&ctx, 123) == 1);
   assert(!ctx.attached && ctx.pending_signal == 0);
   mock = 0;
@@ -186,6 +218,7 @@ static void integration_test(void)
   synchronized_signal = 1;
   InjectorContext ctx = {0};
   assert(attachToProcess(&ctx, child_pid) == 0);
+  assert(observed_usr1_stop == 1 && forwarded_usr1 == 1);
   assert(ctx.attached && ctx.pending_signal == 0);
   assert(detachFromProcess(&ctx) == 0);
   assert(receive(reports[0]) == 'H');
