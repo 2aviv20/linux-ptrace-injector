@@ -23,11 +23,30 @@ int main(int argc, char **argv)
   size_t payload_size;
   struct user_regs_struct regs;
   long rip_offset = 2;
+  int result = 1;
+
+  // Extract the optional -debug flag from anywhere in the argument list,
+  // compacting the remaining arguments so positional parsing is unaffected.
+  int write_index = 1;
+  for (int read_index = 1; read_index < argc; read_index++)
+  {
+    if (strcmp(argv[read_index], "-debug") == 0)
+    {
+      g_debug = 1;
+    }
+    else
+    {
+      argv[write_index++] = argv[read_index];
+    }
+  }
+  argc = write_index;
+  argv[argc] = NULL;
 
   if (argc < 3 || argc > 4)
   {
-    fprintf(stderr, "Usage: %s <payload.bin> <pid> [rip_offset]\n", argv[0]);
+    fprintf(stderr, "Usage: %s <payload.bin> <pid> [rip_offset] [-debug]\n", argv[0]);
     fprintf(stderr, "  rip_offset: Instruction pointer offset (default: 2, skip 2 NOPs)\n");
+    fprintf(stderr, "  -debug:     Enable verbose diagnostic output (register/memory dumps)\n");
     return 1;
   }
 
@@ -43,7 +62,7 @@ int main(int argc, char **argv)
 
   if (loadPayloadFile(argv[1], &payload, &payload_size) != 0)
   {
-    return 1;
+    goto cleanup;
   }
   ctx.payload = payload;
 
@@ -51,27 +70,21 @@ int main(int argc, char **argv)
 
   if (parsePid(&pid, argv) != 0)
   {
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
 
-  if (attachToProcess(pid) != 0)
+  if (attachToProcess(&ctx, pid) != 0)
   {
     fprintf(stderr, "Failed to attach to process\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
-
-  ctx.pid = pid;
-  ctx.attached = 1;
 
   printf("Attached to process %d\n", pid);
 
   if (remoteMmap(pid, payload_size, &address) != 0)
   {
     fprintf(stderr, "Failed to allocate memory in remote process\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   ctx.remote_address = address;
@@ -79,66 +92,69 @@ int main(int argc, char **argv)
   ctx.remote_allocated = 1;
   printf("Allocated memory at address 0x%lx\n", address);
 
-  logProcessInfo(pid, address, payload_size);
+  if (g_debug)
+    logProcessInfo(pid, address, payload_size);
 
   if (writePayloadToProcess(pid, payload, payload_size, address) != 0)
   {
     fprintf(stderr, "Failed to write payload\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
   printf("Payload written to process memory\n");
 
-  logProcessInfo(pid, address, payload_size);
+  if (g_debug)
+    logProcessInfo(pid, address, payload_size);
 
   if (getRegisters(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to get registers\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
-  printf("Retrieved registers\n");
+  DEBUG_PRINT("Retrieved registers\n");
   regs.rip = address + rip_offset;
 
   if (setRegs(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to set registers\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
   printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
 
-  struct user_regs_struct verify_regs;
-  if (getRegisters(pid, &verify_regs) != 0)
+  if (g_debug)
   {
-    fprintf(stderr, "Failed to verify registers\n");
-    cleanup(&ctx);
-    return 1;
-  }
+    struct user_regs_struct verify_regs;
+    if (getRegisters(pid, &verify_regs) != 0)
+    {
+      fprintf(stderr, "Failed to verify registers\n");
+      goto cleanup;
+    }
 
-  printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
-  printf("   Expected RIP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
-  printf("   Actual RIP:   0x%016lx\n", verify_regs.rip);
-  if (verify_regs.rip != address + rip_offset)
-  {
-    printf("   ⚠️  RIP offset mismatch (kernel may adjust on single-step)\n\n");
-  }
-  else
-  {
-    printf("   ✓ RIP correctly set\n\n");
-  }
+    printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
+    printf("   Expected RIP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
+    printf("   Actual RIP:   0x%016lx\n", verify_regs.rip);
+    if (verify_regs.rip != address + rip_offset)
+    {
+      printf("   ⚠️  RIP offset mismatch (kernel may adjust on single-step)\n\n");
+    }
+    else
+    {
+      printf("   ✓ RIP correctly set\n\n");
+    }
 
-  printAllRegisters(&verify_regs);
-  printRemoteStack(pid, verify_regs.rsp, 256);
+    printAllRegisters(&verify_regs);
+    printRemoteStack(pid, verify_regs.rsp, 256);
+  }
 
   if (singleStepPayload(pid, payload_size) != 0)
   {
     fprintf(stderr, "Payload execution failed or completed\n");
-    cleanup(&ctx);
-    return 1;
+    goto cleanup;
   }
 
   printf("Injection complete for PID %d\n", pid);
-  cleanup(&ctx);
-  return 0;
+  result = 0;
+
+cleanup:
+  destroyInjectorContext(&ctx);
+  return result;
 }

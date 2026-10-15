@@ -16,7 +16,10 @@
 
 #include "injector_impl.h"
 
-void cleanup(InjectorContext *ctx)
+/* Runtime diagnostic flag, enabled by the -debug command-line option. */
+int g_debug = 0;
+
+void destroyInjectorContext(InjectorContext *ctx)
 {
   if (ctx->attached && ctx->remote_allocated)
   {
@@ -36,12 +39,11 @@ void cleanup(InjectorContext *ctx)
 
   if (ctx->attached)
   {
-    if (detachFromProcess(ctx->pid) != 0)
+    if (detachFromProcess(ctx) != 0)
     {
       fprintf(stderr, "Failed to detach from process\n");
     }
 
-    ctx->attached = 0;
   }
 
   free(ctx->payload);
@@ -214,6 +216,8 @@ int loadPayloadFile(const char *path, unsigned char **payload,
 {
   FILE *file = fopen(path, "rb");
   long file_size;
+  unsigned char *buffer = NULL;
+  int result = 1;
 
   if (file == NULL)
   {
@@ -226,36 +230,38 @@ int loadPayloadFile(const char *path, unsigned char **payload,
       fseek(file, 0, SEEK_SET) != 0)
   {
     fprintf(stderr, "Error: Failed to determine payload size\n");
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
 
   *payload_size = (size_t)file_size;
   // Allocate space for the payload plus a 2-byte NOP prefix.
-  *payload = malloc(*payload_size + 2);
-  if (*payload == NULL)
+  buffer = malloc(*payload_size + 2);
+  if (buffer == NULL)
   {
     fprintf(stderr, "Error: Memory allocation failed\n");
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
   // Prepend two NOP instructions without modifying the file contents.
-  (*payload)[0] = 0x90;
-  (*payload)[1] = 0x90;
+  buffer[0] = 0x90;
+  buffer[1] = 0x90;
 
-  // *payload + 2  : the original file data is preserved and shifted by two bytes in memory
-  if (fread(*payload + 2, 1, *payload_size, file) != *payload_size)
+  // buffer + 2  : the original file data is preserved and shifted by two bytes in memory
+  if (fread(buffer + 2, 1, *payload_size, file) != *payload_size)
   {
     fprintf(stderr, "Error: Failed to read complete payload file\n");
-    free(*payload);
-    *payload = NULL;
-    fclose(file);
-    return 1;
+    goto cleanup;
   }
 
   *payload_size += 2;
+  // Transfer ownership of the buffer to the caller; skip the free below.
+  *payload = buffer;
+  buffer = NULL;
+  result = 0;
+
+cleanup:
+  free(buffer);
   fclose(file);
-  return 0;
+  return result;
 }
 
 int remoteMmap(pid_t pid, size_t size, unsigned long *address)
@@ -430,13 +436,15 @@ int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection
   return 0;
 }
 
-int processContinue(pid_t pid)
+int processContinue(InjectorContext *ctx)
 {
-  if (ptrace(PTRACE_CONT, pid, NULL, NULL) == -1)
+  if (ptrace(PTRACE_CONT, ctx->pid, NULL,
+             (void *)(long)ctx->pending_signal) == -1)
   {
     perror("ptrace CONT failed");
     return 1;
   }
+  ctx->pending_signal = 0;
   return 0;
 }
 
@@ -445,8 +453,8 @@ int singleStepPayload(pid_t pid, int max_steps)
   int status;
   struct user_regs_struct regs;
 
-  printf("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
-  printf("╔════════════════════════════════════════════════════════════════╗\n");
+  DEBUG_PRINT("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
+  DEBUG_PRINT("╔════════════════════════════════════════════════════════════════╗\n");
 
   for (int step = 0; step < max_steps; step++)
   {
@@ -468,21 +476,20 @@ int singleStepPayload(pid_t pid, int max_steps)
       return 1;
     }
 
-    printf("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
+    DEBUG_PRINT("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
            step, regs.rip, regs.rax, regs.rsp);
 
     if (WIFEXITED(status))
     {
-      printf("║ ✓ Process exited with code: %d\n", WEXITSTATUS(status));
-      printf("╚════════════════════════════════════════════════════════════════╝\n");
+      DEBUG_PRINT("║ ✓ Process exited with code: %d\n", WEXITSTATUS(status));
+      DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
       return 0;
     }
 
     if (WIFSIGNALED(status))
     {
-      int sig = WTERMSIG(status);
-      printf("║ ❌ Process terminated by signal: %d at step %d\n", sig, step);
-      printf("╚════════════════════════════════════════════════════════════════╝\n");
+      DEBUG_PRINT("║ ❌ Process terminated by signal: %d at step %d\n", WTERMSIG(status), step);
+      DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
       return 1;
     }
 
@@ -491,15 +498,15 @@ int singleStepPayload(pid_t pid, int max_steps)
       int sig = WSTOPSIG(status);
       if (sig != SIGTRAP)
       {
-        printf("║ ❌ Process stopped by signal: %d at step %d\n", sig, step);
-        printf("╚════════════════════════════════════════════════════════════════╝\n");
+        DEBUG_PRINT("║ ❌ Process stopped by signal: %d at step %d\n", sig, step);
+        DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
         return 1;
       }
     }
   }
 
-  printf("║ ... (max steps reached)\n");
-  printf("╚════════════════════════════════════════════════════════════════╝\n");
+  DEBUG_PRINT("║ ... (max steps reached)\n");
+  DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
   return 0;
 }
 
@@ -530,46 +537,80 @@ int waitForProcessStop(pid_t pid)
   return 0;
 }
 
-int attachToProcess(pid_t pid)
+/* GETSIGINFO is only meaningful after excluding event and syscall stops. */
+static enum StopReason classifyAttachStop(int status, const siginfo_t *info)
 {
-  if (ptrace(PTRACE_SEIZE, pid, NULL, 0) == -1)
+  if (WIFEXITED(status))
+    return STOP_REASON_EXITED;
+  if (WIFSIGNALED(status))
+    return STOP_REASON_SIGNALED;
+  if (!WIFSTOPPED(status))
+    return STOP_REASON_UNKNOWN;
+  unsigned int event = (unsigned int)status >> 16;
+  if (event == PTRACE_EVENT_STOP && WSTOPSIG(status) == SIGTRAP)
+    return STOP_REASON_INTERRUPT;
+  if (event != 0)
+    return STOP_REASON_PTRACE_EVENT;
+  if (WSTOPSIG(status) == (SIGTRAP | 0x80))
+    return STOP_REASON_UNKNOWN;
+  if (!info || (WSTOPSIG(status) == SIGTRAP && info->si_code == TRAP_TRACE))
+    return STOP_REASON_UNKNOWN;
+  return STOP_REASON_SIGNAL_DELIVERY;
+}
+
+int attachToProcess(InjectorContext *ctx, pid_t pid)
+{
+  if (ptrace(PTRACE_SEIZE, pid, NULL, NULL) == -1)
   {
     perror("PTRACE_SEIZE");
     return 1;
   }
+  ctx->pid = pid;
+  ctx->attached = 1;
+  ctx->pending_signal = 0;
 
-  if (ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == -1)
+  while (1)
   {
-    perror("PTRACE_INTERRUPT");
-
-    // Best-effort cleanup after a successful seize.
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
+    if (ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == -1)
+    {
+      perror("PTRACE_INTERRUPT");
+      return 1;
+    }
+    int status;
+    while (waitpid(pid, &status, 0) == -1)
+    {
+      if (errno == EINTR)
+        continue;
+      perror("waitpid");
+      return 1;
+    }
+    enum StopReason stop = classifyAttachStop(status, NULL);
+    siginfo_t info;
+    if (WIFSTOPPED(status) && ((unsigned int)status >> 16) == 0 &&
+        WSTOPSIG(status) != (SIGTRAP | 0x80))
+      stop = classifyAttachStop(status,
+          ptrace(PTRACE_GETSIGINFO, pid, NULL, &info) == 0 ? &info : NULL);
+    switch (stop)
+    {
+    case STOP_REASON_INTERRUPT:
+      return 0;
+    case STOP_REASON_SIGNAL_DELIVERY:
+      ctx->pending_signal = WSTOPSIG(status);
+      /* Deliver with original registers intact; retain on restart failure. */
+      if (processContinue(ctx) != 0)
+        return 1;
+      break;
+    case STOP_REASON_EXITED:
+    case STOP_REASON_SIGNALED:
+      ctx->attached = 0;
+      fprintf(stderr, "Tracee terminated during attach\n");
+      return 1;
+    case STOP_REASON_PTRACE_EVENT:
+    case STOP_REASON_UNKNOWN:
+      fprintf(stderr, "Unexpected ptrace stop during attach\n");
+      return 1;
+    }
   }
-
-  int status;
-
-  while (waitpid(pid, &status, 0) == -1)
-  {
-    if (errno == EINTR)
-      continue;
-
-    perror("waitpid");
-
-    // Best-effort cleanup.
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
-  }
-
-  if (!WIFSTOPPED(status))
-  {
-    fprintf(stderr, "Tracee did not stop\n");
-
-    ptrace(PTRACE_DETACH, pid, NULL, NULL);
-    return 1;
-  }
-
-  return 0;
 }
 
 int writePayloadToProcess(pid_t pid,
@@ -632,6 +673,10 @@ int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_
   return 0;
 }
 
+/*
+ * Register and memory dump helpers. These exist purely for diagnostics and
+ * are invoked only when -debug is active; their call sites are guarded to match.
+ */
 void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size)
 {
   unsigned char *remote_buffer = malloc(payload_size);
@@ -783,13 +828,16 @@ void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes)
   free(stack_data);
 }
 
-int detachFromProcess(pid_t pid)
+int detachFromProcess(InjectorContext *ctx)
 {
-  if (ptrace(PTRACE_DETACH, pid, NULL, NULL) == -1)
+  if (ptrace(PTRACE_DETACH, ctx->pid, NULL,
+             (void *)(long)ctx->pending_signal) == -1)
   {
     perror("ptrace DETACH failed");
     return 1;
   }
+  ctx->pending_signal = 0;
+  ctx->attached = 0;
   return 0;
 }
 
