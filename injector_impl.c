@@ -182,34 +182,6 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
   return 1;
 }
 
-int executeSyscall(pid_t pid, unsigned long syscall_addr)
-{
-  struct user_regs_struct regs;
-
-  if (getRegisters(pid, &regs) != 0)
-    return 1;
-
-  unsigned long saved_rip = regs.rip;
-  regs.rip = syscall_addr;
-
-  if (setRegs(pid, &regs) != 0)
-    return 1;
-
-  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
-  {
-    perror("ptrace SINGLESTEP failed");
-    return 1;
-  }
-
-  int status;
-  if (waitpid(pid, &status, 0) == -1)
-  {
-    perror("waitpid");
-    return 1;
-  }
-
-  return 0;
-}
 
 int loadPayloadFile(const char *path, unsigned char **payload,
                     size_t *payload_size)
@@ -367,75 +339,6 @@ int remoteMmap(pid_t pid, size_t size, unsigned long *address)
   return 0;
 }
 
-int remoteMprotect(pid_t pid, unsigned long address, size_t size, int protection)
-{
-  struct user_regs_struct regs, original_regs;
-  unsigned long syscall_addr;
-
-  if (getRegisters(pid, &original_regs) != 0)
-    return 1;
-
-  if (findSyscallInstruction(pid, &syscall_addr) != 0)
-    return 1;
-
-  regs = original_regs;
-  regs.rax = SYS_mprotect;
-  regs.rdi = address;
-  regs.rsi = size;
-  regs.rdx = protection;
-  regs.rip = syscall_addr;
-
-  if (setRegs(pid, &regs) != 0)
-    return 1;
-
-  if (ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL) == -1)
-  {
-    perror("ptrace SINGLESTEP failed");
-    return 1;
-  }
-
-  int status;
-  if (waitpid(pid, &status, 0) == -1)
-  {
-    perror("waitpid");
-    return 1;
-  }
-
-  if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
-  {
-    fprintf(stderr, "Unexpected tracee state after mprotect syscall\n");
-    setRegs(pid, &original_regs);
-    return 1;
-  }
-
-  if (getRegisters(pid, &regs) != 0)
-    return 1;
-
-  long result = (long)regs.rax;
-
-  // mprotect returns 0 on success.
-  // Raw Linux syscall errors are returned as negative errno values.
-  if (result != 0)
-  {
-    if (result < 0 && result >= -4095)
-    {
-      fprintf(stderr,
-              "remote mprotect failed: %s\n",
-              strerror(-result));
-    }
-    else
-    {
-      fprintf(stderr,
-              "remote mprotect returned unexpected value: %ld\n",
-              result);
-    }
-
-    setRegs(pid, &original_regs);
-    return 1;
-  }
-  return 0;
-}
-
 int processContinue(InjectorContext *ctx)
 {
   if (ptrace(PTRACE_CONT, ctx->pid, NULL,
@@ -510,32 +413,6 @@ int singleStepPayload(pid_t pid, int max_steps)
   return 0;
 }
 
-int waitForProcessStop(pid_t pid)
-{
-  int status;
-  pid_t result = waitpid(pid, &status, 0);
-
-  if (result == -1)
-  {
-    perror("waitpid failed");
-    return 1;
-  }
-
-  if (WIFEXITED(status))
-  {
-    printf("Process %d exited with code: %d\n", pid, WEXITSTATUS(status));
-  }
-  else if (WIFSIGNALED(status))
-  {
-    printf("Process %d terminated by signal: %d\n", pid, WTERMSIG(status));
-  }
-  else if (WIFSTOPPED(status))
-  {
-    printf("Process %d stopped by signal: %d\n", pid, WSTOPSIG(status));
-  }
-
-  return 0;
-}
 
 /* GETSIGINFO is only meaningful after excluding event and syscall stops. */
 static enum StopReason classifyAttachStop(int status, const siginfo_t *info)
