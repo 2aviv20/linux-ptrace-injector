@@ -9,7 +9,7 @@ static void on_load(void)
 {
     char buf[256];
 
-    int fd = open("/flag", O_RDONLY);
+    int fd = open("./bin/flag.txt", O_RDONLY);
     if (fd == -1)
     {
         perror("open");

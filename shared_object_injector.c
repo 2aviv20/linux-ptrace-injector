@@ -61,6 +61,22 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
   g_debug = debug;
 
+  /*
+   * dlopen() in the target resolves a relative path (one containing a '/')
+   * against the *target's* current working directory, not ours. Resolve it
+   * to an absolute path here so injection does not depend on where the
+   * target happens to be running. realpath() also fails fast if the file
+   * does not exist, before we attach and disturb the target.
+   */
+  char resolvedPath[PATH_MAX];
+  if (realpath(path, resolvedPath) == NULL)
+  {
+    fprintf(stderr, "Failed to resolve shared object path '%s': %s\n",
+            path, strerror(errno));
+    goto cleanup;
+  }
+  DEBUG_PRINT("Resolved shared object path: %s\n", resolvedPath);
+
   if (attachToProcess(&ctx, pid) != 0)
   {
     fprintf(stderr, "Failed to attach to process\n");
@@ -85,7 +101,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   }
 
   // remoteMmap - allocate memory for the path string you pass to dlopen()
-  size_t pathSize = strlen(path) + 1;
+  size_t pathSize = strlen(resolvedPath) + 1;
   size_t remoteSize = pathSize + 1; // +1 for INT3
 
   unsigned long remoteAddress = 0;
@@ -104,7 +120,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   uintptr_t trapAddress = remoteAddress + pathSize;
 
   // write the path string to the allocated memory in the target process
-  if (writePayloadToProcess(pid, path, pathSize, remotePathAddress) != 0)
+  if (writePayloadToProcess(pid, resolvedPath, pathSize, remotePathAddress) != 0)
   {
     fprintf(stderr, "Failed to write shared object path to remote process\n");
     goto cleanup;
@@ -122,6 +138,15 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
     goto cleanup;
   }
 
+  /*
+   * System V AMD64 ABI: on entry to a function RSP must satisfy
+   * (RSP % 16) == 8, i.e. the stack is 16-byte aligned *before* the
+   * call pushes the 8-byte return address. The target was stopped at
+   * an arbitrary point, so its RSP alignment is unknown. Align down to
+   * 16, then push the return address so dlopen's SSE code (movaps)
+   * doesn't fault.
+   */
+  regs.rsp &= ~(uint64_t)0xF;
   regs.rsp -= sizeof(uint64_t);
 
   uintptr_t returnAddress = trapAddress;
@@ -140,6 +165,17 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   regs.rdi = remotePathAddress;
   regs.rsi = RTLD_NOW;
   regs.rip = dlopen_address;
+
+  /*
+   * The target was likely stopped inside a blocking syscall (e.g. read()
+   * from fgets). Its orig_rax still holds that syscall number and rax holds
+   * -ERESTARTSYS, so on PTRACE_CONT the kernel would "restart" the syscall:
+   * it rewinds RIP by 2 to re-run the `syscall` instruction and reloads rax
+   * from orig_rax, clobbering the RIP we just set to dlopen. Setting
+   * orig_rax to -1 tells the kernel we are not in a syscall, which disables
+   * that restart path so control actually enters dlopen.
+   */
+  regs.orig_rax = (unsigned long long)-1;
   if (setRegs(pid, &regs) != 0)
   {
     fprintf(stderr, "Failed to set registers\n");
@@ -171,9 +207,15 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       goto cleanup;
     }
 
-    int stop_signal = 0;
-    enum StopReason stop =
-        classifyAttachStop(status, &stop_signal);
+    int stop_signal = WIFSTOPPED(status) ? WSTOPSIG(status) : 0;
+    siginfo_t info;
+    enum StopReason stop;
+    if (WIFSTOPPED(status) && ((unsigned int)status >> 16) == 0 &&
+        WSTOPSIG(status) != (SIGTRAP | 0x80))
+      stop = classifyAttachStop(status,
+          ptrace(PTRACE_GETSIGINFO, pid, NULL, &info) == 0 ? &info : NULL);
+    else
+      stop = classifyAttachStop(status, NULL);
 
     if (stop == STOP_REASON_SIGNAL_DELIVERY &&
         stop_signal == SIGTRAP)
@@ -234,6 +276,28 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
             "(reason=%d, signal=%d)\n",
             stop,
             stop_signal);
+
+    /* Diagnose crashes inside the remote call: dump the faulting RIP,
+       the fault address, and the arguments we set up so we can tell
+       whether dlopen itself faulted and on what. */
+    {
+      struct user_regs_struct crash_regs;
+      siginfo_t crash_info;
+      if (getRegisters(pid, &crash_regs) == 0)
+        fprintf(stderr,
+                "  rip=0x%llx rsp=0x%llx rdi=0x%llx rsi=0x%llx\n",
+                crash_regs.rip, crash_regs.rsp,
+                crash_regs.rdi, crash_regs.rsi);
+      if (ptrace(PTRACE_GETSIGINFO, pid, NULL, &crash_info) == 0)
+        fprintf(stderr,
+                "  si_code=%d fault_addr=%p\n",
+                crash_info.si_code, crash_info.si_addr);
+      fprintf(stderr,
+              "  dlopen=0x%lx path_arg=0x%lx trap=0x%lx\n",
+              (unsigned long)dlopen_address,
+              (unsigned long)remotePathAddress,
+              (unsigned long)trapAddress);
+    }
 
     goto cleanup;
   }
