@@ -21,19 +21,19 @@ int g_debug = 0;
 
 void destroyInjectorContext(InjectorContext *ctx)
 {
-  if (ctx->attached && ctx->remote_allocated)
+  if (ctx->attached && ctx->remote_memory_allocated)
   {
     if (remoteMunmap(ctx->pid,
-                     ctx->remote_address,
-                     ctx->remote_size) != 0)
+                     ctx->remote_memory_address,
+                     ctx->remote_memory_size) != 0)
     {
       fprintf(stderr, "Failed to release remote payload memory\n");
     }
     else
     {
-      ctx->remote_allocated = 0;
-      ctx->remote_address = 0;
-      ctx->remote_size = 0;
+      ctx->remote_memory_allocated = 0;
+      ctx->remote_memory_address = 0;
+      ctx->remote_memory_size = 0;
     }
   }
 

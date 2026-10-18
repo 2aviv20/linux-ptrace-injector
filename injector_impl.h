@@ -45,9 +45,9 @@ typedef struct
   /* A signal-delivery stop awaiting a successful restart or detach. */
   int pending_signal;
 
-  unsigned long remote_address;
-  size_t remote_size;
-  int remote_allocated;
+  unsigned long remote_memory_address;
+  size_t remote_memory_size;
+  int remote_memory_allocated;
 } InjectorContext;
 
 

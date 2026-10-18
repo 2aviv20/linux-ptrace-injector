@@ -7,9 +7,9 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
       .payload = NULL,
       .pid = 0,
       .attached = 0,
-      .remote_address = 0,
-      .remote_size = 0,
-      .remote_allocated = 0
+      .remote_memory_address = 0,
+      .remote_memory_size = 0,
+      .remote_memory_allocated = 0
     };
 
   unsigned long address = 0;
@@ -36,9 +36,9 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
     goto cleanup;
   }
 
-  ctx.remote_address = address;
-  ctx.remote_size = payload_size;
-  ctx.remote_allocated = 1;
+  ctx.remote_memory_address = address;
+  ctx.remote_memory_size = payload_size;
+  ctx.remote_memory_allocated = 1;
   printf("Allocated memory at address 0x%lx\n", address);
 
   if (g_debug)
