@@ -392,6 +392,24 @@ int singleStepPayload(pid_t pid, int max_steps)
         DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
         return 1;
       }
+
+      /*
+       * Detect the payload's terminating int3 (0xCC). We can't use si_code:
+       * single-stepping a `syscall` instruction also yields a SIGTRAP that is
+       * not TRAP_TRACE, which would falsely look like completion. Instead,
+       * after a step RIP points just past the instruction just executed, so
+       * read the byte at RIP-1: if it is 0xCC an int3 ran and the payload has
+       * finished. The caller then restores the original registers.
+       */
+      errno = 0;
+      long word = ptrace(PTRACE_PEEKTEXT, pid,
+                         (void *)(regs.rip - 1), NULL);
+      if (!(word == -1 && errno != 0) && (unsigned char)word == 0xCC)
+      {
+        DEBUG_PRINT("║ ✓ Payload reached terminating int3 at step %d\n", step);
+        DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
+        return 0;
+      }
     }
   }
 

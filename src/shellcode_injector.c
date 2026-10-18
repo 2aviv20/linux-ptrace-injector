@@ -15,6 +15,7 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   unsigned long address = 0;
   size_t payload_size;
   struct user_regs_struct regs;
+  struct user_regs_struct original_regs;
   int result = 1;
 
   g_debug = debug;
@@ -60,7 +61,22 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
     goto cleanup;
   }
   DEBUG_PRINT("Retrieved registers\n");
+
+  /* Keep a pristine copy so the target can resume its original execution
+   * (e.g. the read() it was blocked in) after the payload finishes, instead
+   * of running off into spent payload memory and crashing. */
+  original_regs = regs;
   regs.rip = address + rip_offset;
+
+  /*
+   * The target is likely stopped inside a blocking syscall (read() from
+   * fgets). Leaving orig_rax at that syscall number makes the kernel try to
+   * "restart" it on resume: it rewinds RIP by 2 and reloads rax, which both
+   * shifts where the payload starts and confuses single-step classification.
+   * Setting orig_rax to -1 tells the kernel we are not in a syscall, so the
+   * payload starts exactly at rip_offset.
+   */
+  regs.orig_rax = (unsigned long long)-1;
 
   if (setRegs(pid, &regs) != 0)
   {
@@ -97,6 +113,14 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   if (singleStepPayload(pid, payload_size) != 0)
   {
     fprintf(stderr, "Payload execution failed or completed\n");
+    goto cleanup;
+  }
+
+  /* Payload finished at its terminating int3; put the target back the way we
+   * found it so it continues normally after we detach (no core dump). */
+  if (setRegs(pid, &original_regs) != 0)
+  {
+    fprintf(stderr, "Failed to restore original registers\n");
     goto cleanup;
   }
 

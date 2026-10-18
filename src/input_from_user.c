@@ -67,7 +67,7 @@ static int validateArguments(int argc, char **argv)
     fprintf(stderr, "Usage: %s [--shellcode | --shared-object] <payload_path> <pid> [rip_offset] [-debug]\n", argv[0]);
     fprintf(stderr, "  --shellcode: Raw shellcode (default)\n");
     fprintf(stderr, "  --shared-object: Shared library (not implemented yet)\n");
-    fprintf(stderr, "  rip_offset: Instruction pointer offset (default: 2, skip 2 NOPs)\n");
+    fprintf(stderr, "  rip_offset: Instruction pointer offset into the payload (default: 0, payload entry)\n");
     fprintf(stderr, "  -debug:     Enable verbose diagnostic output (register/memory dumps)\n");
     return 1;
   }
@@ -76,7 +76,7 @@ static int validateArguments(int argc, char **argv)
 
 static void parseRipOffset(int argc, char **argv, long *rip_offset)
 {
-  *rip_offset = 2;
+  *rip_offset = 0;
   if (argc == 4)
   {
     *rip_offset = strtol(argv[3], NULL, 0);
@@ -107,7 +107,7 @@ static int parsePid(pid_t *pid, char **argv)
 
 int inputFromUser(int argc, char **argv, InjectorOptions *options)
 {
-  *options = (InjectorOptions){.mode = INJECTION_SHELLCODE, .rip_offset = 2};
+  *options = (InjectorOptions){.mode = INJECTION_SHELLCODE, .rip_offset = 0};
   argc = parseDebugFlag(argc, argv, &options->debug);
   if (parseInjectionMode(&argc, argv, &options->mode) != 0)
     return 1;
