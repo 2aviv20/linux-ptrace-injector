@@ -5,7 +5,8 @@ LDLIBS = -ldl
 AS = nasm
 ASFLAGS = -f bin
 BIN_DIR = bin
-SRC_DIR = .
+SRC_DIR = ./src
+PAYLOAD_DIR = ./payloads
 
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/example \
@@ -41,13 +42,13 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 $(BIN_DIR)/example: $(SRC_DIR)/example.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(BIN_DIR)/payload.bin: $(SRC_DIR)/payload_std_out.asm | $(BIN_DIR)
+$(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out.asm | $(BIN_DIR)
 	$(AS) $(ASFLAGS) -o $@ $<
 
-$(BIN_DIR)/flag.txt: $(SRC_DIR)/flag.txt | $(BIN_DIR)
+$(BIN_DIR)/flag.txt: $(PAYLOAD_DIR)/flag.txt | $(BIN_DIR)
 	cp $< $@
 
-$(BIN_DIR)/sharedObject.so: $(SRC_DIR)/sharedObject.c | $(BIN_DIR)
+$(BIN_DIR)/sharedObject.so: $(PAYLOAD_DIR)/sharedObject.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 clean:
