@@ -10,7 +10,8 @@ SRC_DIR = .
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/example \
           $(BIN_DIR)/payload.bin \
-          $(BIN_DIR)/flag.txt
+          $(BIN_DIR)/flag.txt \
+          $(BIN_DIR)/sharedObject.so
 
 all: $(TARGETS)
 
@@ -45,6 +46,9 @@ $(BIN_DIR)/payload.bin: $(SRC_DIR)/payload_std_out.asm | $(BIN_DIR)
 
 $(BIN_DIR)/flag.txt: $(SRC_DIR)/flag.txt | $(BIN_DIR)
 	cp $< $@
+
+$(BIN_DIR)/sharedObject.so: $(SRC_DIR)/sharedObject.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 clean:
 	rm -rf $(BIN_DIR)
