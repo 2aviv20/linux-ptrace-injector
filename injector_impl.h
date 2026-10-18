@@ -1,10 +1,20 @@
 #ifndef INJECTOR_IMPL_H
 #define INJECTOR_IMPL_H
 
-#include <sys/types.h>
-#include <sys/user.h>
+#include <errno.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdio.h>
-
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
+#include <sys/user.h>
+#include <sys/syscall.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <sys/uio.h>
+#include <sys/types.h>
 /*
  * Diagnostic output helper.
  *
@@ -67,5 +77,6 @@ void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes);
 int detachFromProcess(InjectorContext *ctx);
 int getRegisters(pid_t pid, struct user_regs_struct *regs);
 int setRegs(pid_t pid, struct user_regs_struct *regs);
+enum StopReason classifyAttachStop(int status, const siginfo_t *info);
 
 #endif

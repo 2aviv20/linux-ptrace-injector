@@ -1,10 +1,11 @@
 #include <string.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
 #include "shared_object_injector.h"
 #include "injector_impl.h"
 #include "remote_symbols.h"
-
+#include <signal.h>
 // attach
 //  |
 // save registers
@@ -156,6 +157,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   }
 
   int status = 0;
+
   while (1)
   {
     pid_t wait_result = waitpid(pid, &status, 0);
@@ -168,70 +170,70 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       perror("waitpid");
       goto cleanup;
     }
-    enum StopReason stop = classifyAttachStop(status, NULL);
-    if (stop == STOP_REASON_TRAP)
-    {
-      struct user_regs_struct after_regs;
 
+    int stop_signal = 0;
+    enum StopReason stop =
+        classifyAttachStop(status, &stop_signal);
+
+    if (stop == STOP_REASON_SIGNAL_DELIVERY &&
+        stop_signal == SIGTRAP)
+    {
       if (getRegisters(pid, &after_regs) != 0)
       {
-        fprintf(stderr, "Failed to get registers after dlopen\n");
+        fprintf(stderr,
+                "Failed to get registers after dlopen\n");
         goto cleanup;
       }
 
-      /*
-       * INT3 is one byte, so RIP should point immediately
-       * after our trap instruction.
-       */
       if (after_regs.rip != trapAddress + 1)
       {
         fprintf(stderr,
-                "Received SIGTRAP from unexpected address: 0x%llx\n",
+                "SIGTRAP came from unexpected RIP: 0x%llx\n",
                 after_regs.rip);
 
         goto cleanup;
       }
 
-      DEBUG_PRINT("dlopen finished at expected INT3\n");
-
       if (after_regs.rax == 0)
       {
-        fprintf(stderr, "Remote dlopen returned NULL\n");
+        fprintf(stderr,
+                "Remote dlopen returned NULL\n");
         goto cleanup;
       }
 
       DEBUG_PRINT(
-          "Remote dlopen handle: 0x%llx\n",
+          "Remote dlopen returned handle: 0x%llx\n",
           after_regs.rax);
 
       break;
     }
 
-    /*
-     * Handle the other classifications according to your enum.
-     */
     if (stop == STOP_REASON_EXITED)
     {
-      fprintf(stderr, "Target exited while executing dlopen\n");
+      fprintf(stderr,
+              "Target exited while executing dlopen\n");
       goto cleanup;
     }
 
     if (stop == STOP_REASON_SIGNALED)
     {
-      fprintf(stderr, "Target terminated by signal\n");
+      fprintf(stderr,
+              "Target terminated by signal\n");
       goto cleanup;
     }
 
-    /*
-     * Unexpected stop.
-     *
-     * Depending on how classifyAttachStop() works, you may either:
-     *   - treat this as an error
-     *   - forward the signal and continue
-     *   - handle another expected ptrace event
-     */
+    if (stop == STOP_REASON_PTRACE_EVENT)
+    {
+      fprintf(stderr,
+              "Unexpected ptrace event while waiting for dlopen\n");
+      goto cleanup;
+    }
+
     fprintf(stderr,
-            "Unexpected stop while waiting for dlopen to return\n");
+            "Unexpected stop while waiting for dlopen "
+            "(reason=%d, signal=%d)\n",
+            stop,
+            stop_signal);
 
     goto cleanup;
   }

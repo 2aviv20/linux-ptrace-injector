@@ -1,18 +1,5 @@
 #define _GNU_SOURCE
-#include <errno.h>
-#include <limits.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ptrace.h>
-#include <sys/wait.h>
-#include <sys/user.h>
-#include <sys/syscall.h>
-#include <sys/mman.h>
-#include <unistd.h>
-#include <sys/uio.h>
-#include <stdio.h>
+
 
 #include "injector_impl.h"
 
@@ -415,7 +402,7 @@ int singleStepPayload(pid_t pid, int max_steps)
 
 
 /* GETSIGINFO is only meaningful after excluding event and syscall stops. */
-static enum StopReason classifyAttachStop(int status, const siginfo_t *info)
+enum StopReason classifyAttachStop(int status, const siginfo_t *info)
 {
   if (WIFEXITED(status))
     return STOP_REASON_EXITED;
