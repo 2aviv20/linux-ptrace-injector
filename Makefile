@@ -1,6 +1,7 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -g -O2 -std=c99
 LDFLAGS =
+LDLIBS = -ldl
 AS = nasm
 ASFLAGS = -f bin
 BIN_DIR = bin
@@ -18,11 +19,23 @@ $(BIN_DIR):
 
 $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
                      $(SRC_DIR)/injector_impl.c \
+                     $(SRC_DIR)/input_from_user.c \
+                     $(SRC_DIR)/input_from_user.h \
+                     $(SRC_DIR)/shellcode_injector.c \
+                     $(SRC_DIR)/shellcode_injector.h \
+                     $(SRC_DIR)/shared_object_injector.c \
+                     $(SRC_DIR)/shared_object_injector.h \
+                     $(SRC_DIR)/remote_symbols.c \
+                     $(SRC_DIR)/remote_symbols.h \
                      $(SRC_DIR)/injector_impl.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ \
 		$(SRC_DIR)/main.c \
 		$(SRC_DIR)/injector_impl.c \
-		$(LDFLAGS)
+		$(SRC_DIR)/input_from_user.c \
+		$(SRC_DIR)/shellcode_injector.c \
+		$(SRC_DIR)/shared_object_injector.c \
+		$(SRC_DIR)/remote_symbols.c \
+		$(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/example: $(SRC_DIR)/example.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)

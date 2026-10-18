@@ -70,6 +70,5 @@ void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes);
 int detachFromProcess(InjectorContext *ctx);
 int getRegisters(pid_t pid, struct user_regs_struct *regs);
 int setRegs(pid_t pid, struct user_regs_struct *regs);
-int parsePid(pid_t *pid, char **argv);
 
 #endif

@@ -860,20 +860,3 @@ int setRegs(pid_t pid, struct user_regs_struct *regs)
   }
   return 0;
 }
-
-int parsePid(pid_t *pid, char **argv)
-{
-  errno = 0;
-  char *pid_end;
-  long parsed_pid;
-
-  parsed_pid = strtol(argv[2], &pid_end, 10);
-  if (errno != 0 || *argv[2] == '\0' || *pid_end != '\0' ||
-      parsed_pid <= 0 || parsed_pid > INT_MAX)
-  {
-    fprintf(stderr, "Error: Invalid PID: %s\n", argv[2]);
-    return 1;
-  }
-  *pid = (pid_t)parsed_pid;
-  return 0;
-}
