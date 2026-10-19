@@ -59,7 +59,41 @@ clean:
 $(BIN_DIR)/target_%: tests/target_%.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -pthread -o $@ $< $(LDFLAGS)
 
-test: $(BIN_DIR)/target_multi_thread $(BIN_DIR)/target_single_thread
+# libc-variant targets: one source (tests/target_libc.c), four
+# (compiler, linkage) combinations. The musl builds need musl-gcc and are
+# skipped automatically when it is not installed, so `make test` still works.
+MUSL_CC ?= musl-gcc
+HAVE_MUSL := $(shell command -v $(MUSL_CC) >/dev/null 2>&1 && echo yes)
+
+$(BIN_DIR)/target_glibc_dynamic: tests/target_libc.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+
+$(BIN_DIR)/target_glibc_static: tests/target_libc.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) -static -o $@ $< $(LDFLAGS)
+
+$(BIN_DIR)/target_musl_dynamic: tests/target_libc.c | $(BIN_DIR)
+	$(MUSL_CC) $(CFLAGS) -o $@ $<
+
+$(BIN_DIR)/target_musl_static: tests/target_libc.c | $(BIN_DIR)
+	$(MUSL_CC) $(CFLAGS) -static -o $@ $<
+
+LIBC_TARGETS := $(BIN_DIR)/target_glibc_dynamic $(BIN_DIR)/target_glibc_static
+ifeq ($(HAVE_MUSL),yes)
+LIBC_TARGETS += $(BIN_DIR)/target_musl_dynamic $(BIN_DIR)/target_musl_static
+endif
+
+libc-targets: $(LIBC_TARGETS)
+	@echo "Built libc targets: $^"
+ifneq ($(HAVE_MUSL),yes)
+	@echo "NOTE: musl-gcc not found; skipped target_musl_dynamic/target_musl_static"
+endif
+
+test: $(BIN_DIR)/target_multi_thread \
+      $(BIN_DIR)/target_single_thread \
+      $(BIN_DIR)/target_fork \
+      $(BIN_DIR)/target_signals \
+      $(BIN_DIR)/target_signal_stress \
+      $(LIBC_TARGETS)
 	@echo "Built test targets: $^"
 
-.PHONY: all clean test
+.PHONY: all clean test libc-targets
