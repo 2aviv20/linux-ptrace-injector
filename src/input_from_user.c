@@ -27,6 +27,28 @@ static int parseDebugFlag(int argc, char **argv, int *debug)
   return write_index;
 }
 
+static int parseTestOutputFlag(int argc, char **argv, int *test_output)
+{
+  // Extract the optional --test-output flag from anywhere in the argument
+  // list, compacting the rest. Done before mode parsing so the "--" option is
+  // recognised rather than rejected as unknown.
+  int write_index = 1;
+  *test_output = 0;
+  for (int read_index = 1; read_index < argc; read_index++)
+  {
+    if (strcmp(argv[read_index], "--test-output") == 0)
+    {
+      *test_output = 1;
+    }
+    else
+    {
+      argv[write_index++] = argv[read_index];
+    }
+  }
+  argv[write_index] = NULL;
+  return write_index;
+}
+
 static int parseInjectionMode(int *argc, char **argv, InjectionMode *mode)
 {
   int mode_seen = 0;
@@ -64,11 +86,12 @@ static int validateArguments(int argc, char **argv)
 {
   if (argc < 3 || argc > 4)
   {
-    fprintf(stderr, "Usage: %s [--shellcode | --shared-object] <payload_path> <pid> [rip_offset] [-debug]\n", argv[0]);
+    fprintf(stderr, "Usage: %s [--shellcode | --shared-object] <payload_path> <pid> [rip_offset] [-debug] [--test-output]\n", argv[0]);
     fprintf(stderr, "  --shellcode: Raw shellcode (default)\n");
-    fprintf(stderr, "  --shared-object: Shared library (not implemented yet)\n");
+    fprintf(stderr, "  --shared-object: Shared library\n");
     fprintf(stderr, "  rip_offset: Instruction pointer offset into the payload (default: 0, payload entry)\n");
-    fprintf(stderr, "  -debug:     Enable verbose diagnostic output (register/memory dumps)\n");
+    fprintf(stderr, "  -debug:        Enable verbose diagnostic output (register/memory dumps)\n");
+    fprintf(stderr, "  --test-output: Emit machine-readable TEST:<STAGE>:<RESULT> lines\n");
     return 1;
   }
   return 0;
@@ -109,6 +132,7 @@ int inputFromUser(int argc, char **argv, InjectorOptions *options)
 {
   *options = (InjectorOptions){.mode = INJECTION_SHELLCODE, .rip_offset = 0};
   argc = parseDebugFlag(argc, argv, &options->debug);
+  argc = parseTestOutputFlag(argc, argv, &options->test_output);
   if (parseInjectionMode(&argc, argv, &options->mode) != 0)
     return 1;
   if (validateArguments(argc, argv) != 0)

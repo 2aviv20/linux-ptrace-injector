@@ -6,5 +6,5 @@ if [[ -z "$PID" || ! "$PID" =~ ^[0-9]+$ ]]; then
     echo "Invalid PID"
     exit 1
 fi
-echo "./bin/injector --shellcode ./bin/payload.bin $PID"
-./bin/injector --shellcode ./bin/payload.bin "$PID"
+echo "./bin/injector --shellcode --test-output ./bin/payload.bin $PID"
+./bin/injector --shellcode --test-output ./bin/payload.bin "$PID"

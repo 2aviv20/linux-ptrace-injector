@@ -16,6 +16,7 @@ typedef struct
   const char *path;
   long rip_offset;
   int debug;
+  int test_output;
 } InjectorOptions;
 
 /* Parses arguments without loading files or attaching to a process.

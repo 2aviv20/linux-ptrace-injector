@@ -28,6 +28,8 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
                      $(SRC_DIR)/shared_object_injector.h \
                      $(SRC_DIR)/remote_symbols.c \
                      $(SRC_DIR)/remote_symbols.h \
+                     $(SRC_DIR)/test_output.c \
+                     $(SRC_DIR)/test_output.h \
                      $(SRC_DIR)/injector_impl.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ \
 		$(SRC_DIR)/main.c \
@@ -36,6 +38,7 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 		$(SRC_DIR)/shellcode_injector.c \
 		$(SRC_DIR)/shared_object_injector.c \
 		$(SRC_DIR)/remote_symbols.c \
+		$(SRC_DIR)/test_output.c \
 		$(LDFLAGS) $(LDLIBS)
 
 
@@ -56,7 +59,7 @@ clean:
 $(BIN_DIR)/target_%: tests/target_%.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -pthread -o $@ $< $(LDFLAGS)
 
-test: $(BIN_DIR)/target_multi_thread $(BIN_DIR)/target_signle_thread
+test: $(BIN_DIR)/target_multi_thread $(BIN_DIR)/target_single_thread
 	@echo "Built test targets: $^"
 
 .PHONY: all clean test

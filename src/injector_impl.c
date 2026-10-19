@@ -2,12 +2,18 @@
 
 
 #include "injector_impl.h"
+#include "test_output.h"
 
 /* Runtime diagnostic flag, enabled by the -debug command-line option. */
 int g_debug = 0;
 
-void destroyInjectorContext(InjectorContext *ctx)
+int destroyInjectorContext(InjectorContext *ctx)
 {
+  int rc = 0;
+
+  /* Only report REMOTE_MUNMAP / DETACH for resources that actually exist, so
+   * runs that aborted before allocating/attaching don't emit stages that were
+   * never reached. */
   if (ctx->attached && ctx->remote_memory_allocated)
   {
     if (remoteMunmap(ctx->pid,
@@ -15,12 +21,15 @@ void destroyInjectorContext(InjectorContext *ctx)
                      ctx->remote_memory_size) != 0)
     {
       fprintf(stderr, "Failed to release remote payload memory\n");
+      reportTestResult("REMOTE_MUNMAP", TEST_RESULT_FAIL);
+      rc = 1;
     }
     else
     {
       ctx->remote_memory_allocated = 0;
       ctx->remote_memory_address = 0;
       ctx->remote_memory_size = 0;
+      reportTestResult("REMOTE_MUNMAP", TEST_RESULT_PASS);
     }
   }
 
@@ -29,12 +38,18 @@ void destroyInjectorContext(InjectorContext *ctx)
     if (detachFromProcess(ctx) != 0)
     {
       fprintf(stderr, "Failed to detach from process\n");
+      reportTestResult("DETACH", TEST_RESULT_FAIL);
+      rc = 1;
     }
-
+    else
+    {
+      reportTestResult("DETACH", TEST_RESULT_PASS);
+    }
   }
 
   free(ctx->payload);
   ctx->payload = NULL;
+  return rc;
 }
 
 int remoteMunmap(pid_t pid, unsigned long address, size_t size)
@@ -223,15 +238,11 @@ cleanup:
   return result;
 }
 
-int remoteMmap(pid_t pid, size_t size, unsigned long *address)
+int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long *address)
 {
   struct user_regs_struct regs, original_regs;
-  unsigned long syscall_addr;
 
   if (getRegisters(pid, &original_regs) != 0)
-    return 1;
-
-  if (findSyscallInstruction(pid, &syscall_addr) != 0)
     return 1;
 
   // Preserve all register values and modify only

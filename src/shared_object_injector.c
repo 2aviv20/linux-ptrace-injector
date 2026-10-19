@@ -5,6 +5,7 @@
 #include "shared_object_injector.h"
 #include "injector_impl.h"
 #include "remote_symbols.h"
+#include "test_output.h"
 #include <signal.h>
 // attach
 //  |
@@ -77,28 +78,36 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   }
   DEBUG_PRINT("Resolved shared object path: %s\n", resolvedPath);
 
+  /* ATTACH */
   if (attachToProcess(&ctx, pid) != 0)
   {
+    reportTestResult("ATTACH", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to attach to process\n");
     goto cleanup;
   }
+  reportTestResult("ATTACH", TEST_RESULT_PASS);
 
+  /* GET_REGISTERS */
   if (getRegisters(pid, &original_regs) != 0)
   {
+    reportTestResult("GET_REGISTERS", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to get registers\n");
     goto cleanup;
   }
+  reportTestResult("GET_REGISTERS", TEST_RESULT_PASS);
   regs = original_regs;
   DEBUG_PRINT("Retrieved registers\n");
 
-  // Read /proc/<pid>/maps to find the remote library base.
-  // Resolve target dlopen using its libc base + local dlopen offset.
+  /* RESOLVE_DLOPEN: read /proc/<pid>/maps for the remote libc base and add the
+   * local dlopen offset. */
   uintptr_t dlopen_address = resolveRemoteDlopen(ctx.pid);
   if (dlopen_address == 0)
   {
+    reportTestResult("RESOLVE_DLOPEN", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to resolve remote dlopen\n");
     goto cleanup;
   }
+  reportTestResult("RESOLVE_DLOPEN", TEST_RESULT_PASS);
 
   // remoteMmap - allocate memory for the path string you pass to dlopen()
   size_t pathSize = strlen(resolvedPath) + 1;
@@ -106,11 +115,17 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
   unsigned long remoteAddress = 0;
 
-  if (remoteMmap(pid, remoteSize, &remoteAddress) != 0)
+  /* REMOTE_MMAP: locate a syscall gadget (no separate stage in this mode), then
+   * map remote memory through it. */
+  unsigned long syscall_addr = 0;
+  if (findSyscallInstruction(pid, &syscall_addr) != 0 ||
+      remoteMmap(pid, syscall_addr, remoteSize, &remoteAddress) != 0)
   {
+    reportTestResult("REMOTE_MMAP", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to allocate remote memory\n");
     goto cleanup;
   }
+  reportTestResult("REMOTE_MMAP", TEST_RESULT_PASS);
 
   ctx.remote_memory_address = remoteAddress;
   ctx.remote_memory_size = remoteSize;
@@ -119,24 +134,29 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   uintptr_t remotePathAddress = remoteAddress;
   uintptr_t trapAddress = remoteAddress + pathSize;
 
-  // write the path string to the allocated memory in the target process
+  /* WRITE_PATH: write the path string to the allocated remote memory. */
   if (writePayloadToProcess(pid, resolvedPath, pathSize, remotePathAddress) != 0)
   {
+    reportTestResult("WRITE_PATH", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to write shared object path to remote process\n");
     goto cleanup;
   }
+  reportTestResult("WRITE_PATH", TEST_RESULT_PASS);
 
   unsigned char int3 = 0xCC;
 
+  /* WRITE_TRAP: write the int3 return-trap byte just past the path string. */
   if (writePayloadToProcess(
           pid,
           &int3,
           sizeof(int3),
           trapAddress) != 0)
   {
+    reportTestResult("WRITE_TRAP", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to write INT3\n");
     goto cleanup;
   }
+  reportTestResult("WRITE_TRAP", TEST_RESULT_PASS);
 
   /*
    * System V AMD64 ABI: on entry to a function RSP must satisfy
@@ -151,15 +171,19 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
   uintptr_t returnAddress = trapAddress;
 
+  /* PREPARE_REMOTE_CALL: push the int3 trap as dlopen's return address onto the
+   * aligned stack so the call traps back to us when it returns. */
   if (writePayloadToProcess(
           pid,
           &returnAddress,
           sizeof(returnAddress),
           regs.rsp) != 0)
   {
+    reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to write fake return address\n");
     goto cleanup;
   }
+  reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_PASS);
 
   // remote dlopen(path, RTLD_NOW)
   regs.rdi = remotePathAddress;
@@ -176,18 +200,26 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
    * that restart path so control actually enters dlopen.
    */
   regs.orig_rax = (unsigned long long)-1;
+
+  /* SET_REGISTERS */
   if (setRegs(pid, &regs) != 0)
   {
+    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to set registers\n");
     goto cleanup;
   }
+  reportTestResult("SET_REGISTERS", TEST_RESULT_PASS);
 
   DEBUG_PRINT("Set instruction pointer to dlopen: 0x%lx\n", (unsigned long)dlopen_address);
   DEBUG_PRINT("Remote path: 0x%lx\n", (unsigned long)remotePathAddress);
   DEBUG_PRINT("Return trap: 0x%lx\n", (unsigned long)trapAddress);
 
+  /* REMOTE_DLOPEN: run the call and wait for it to trap back. Reported PASS
+   * only after an expected SIGTRAP stop at trapAddress+1 with a non-zero
+   * handle in RAX; every failure path below reports FAIL exactly once. */
   if (processContinue(&ctx) != 0)
   {
+    reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to continue process\n");
     goto cleanup;
   }
@@ -203,6 +235,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       if (errno == EINTR)
         continue;
 
+      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
       perror("waitpid");
       goto cleanup;
     }
@@ -222,6 +255,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
     {
       if (getRegisters(pid, &after_regs) != 0)
       {
+        reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
                 "Failed to get registers after dlopen\n");
         goto cleanup;
@@ -229,6 +263,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
       if (after_regs.rip != trapAddress + 1)
       {
+        reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
                 "SIGTRAP came from unexpected RIP: 0x%llx\n",
                 after_regs.rip);
@@ -238,6 +273,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
       if (after_regs.rax == 0)
       {
+        reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
                 "Remote dlopen returned NULL\n");
         goto cleanup;
@@ -252,6 +288,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
     if (stop == STOP_REASON_EXITED)
     {
+      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
       fprintf(stderr,
               "Target exited while executing dlopen\n");
       goto cleanup;
@@ -259,6 +296,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
     if (stop == STOP_REASON_SIGNALED)
     {
+      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
       fprintf(stderr,
               "Target terminated by signal\n");
       goto cleanup;
@@ -266,6 +304,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
     if (stop == STOP_REASON_PTRACE_EVENT)
     {
+      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
       fprintf(stderr,
               "Unexpected ptrace event while waiting for dlopen\n");
       goto cleanup;
@@ -299,19 +338,29 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
               (unsigned long)trapAddress);
     }
 
+    reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
     goto cleanup;
   }
 
+  /* Reached only via the successful break above: expected SIGTRAP at
+   * trapAddress+1 with a non-zero handle. */
+  reportTestResult("REMOTE_DLOPEN", TEST_RESULT_PASS);
   DEBUG_PRINT("dlopen handle: 0x%llx\n", after_regs.rax);
 
+  /* RESTORE_REGISTERS */
   if (setRegs(pid, &original_regs) != 0)
   {
+    reportTestResult("RESTORE_REGISTERS", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to restore registers\n");
     goto cleanup;
   }
+  reportTestResult("RESTORE_REGISTERS", TEST_RESULT_PASS);
 
   result = 0;
 cleanup:
-  destroyInjectorContext(&ctx);
+  /* destroyInjectorContext reports REMOTE_MUNMAP and DETACH for the resources
+   * that exist; a cleanup failure turns an otherwise-successful run non-zero. */
+  if (destroyInjectorContext(&ctx) != 0)
+    result = 1;
   return result;
 }

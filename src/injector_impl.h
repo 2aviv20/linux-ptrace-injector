@@ -61,10 +61,16 @@ typedef struct
 } InjectorContext;
 
 
-void destroyInjectorContext(InjectorContext *ctx);
+/* Performs remote cleanup (munmap, detach) and frees the local payload.
+ * Reports the REMOTE_MUNMAP and DETACH test stages for the resources that
+ * actually exist. Returns 0 if all attempted cleanup succeeded, non-zero
+ * otherwise, so callers can fold cleanup failure into the exit status. */
+int destroyInjectorContext(InjectorContext *ctx);
 int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr);
 int loadPayloadFile(const char *path, unsigned char **payload, size_t *payload_size);
-int remoteMmap(pid_t pid, size_t size, unsigned long *address);
+/* syscall_addr must point at a `syscall` instruction in the target (obtained
+ * via findSyscallInstruction); the mapping is executed through it. */
+int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long *address);
 int remoteMunmap(pid_t pid, unsigned long address, size_t size);
 int processContinue(InjectorContext *ctx);
 int singleStepPayload(pid_t pid, int max_steps);

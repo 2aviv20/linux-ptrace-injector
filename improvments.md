@@ -3,7 +3,7 @@ Please add automated unit tests for the injector's logic and Linux integration t
 
 - 32-bit and 64-bit target processes on supported x86-64 and AArch64 host/target combinations.
 - glibc and musl targets, with both dynamic and static linking where supported.
-- Single-threaded and multithreaded targets, including threads created or exiting during attachment.
+# Single-threaded and multithreaded targets, including threads created or exiting during attachment.
 - Signal delivery during attachment and execution, unrelated stops, and interrupted waits.
 - Targets running in containers, with documented namespace/security settings and expected behavior when tracing is denied.
 - Successful completion, payload failure, target exit, and failures during allocation, writing, execution, and cleanup.
