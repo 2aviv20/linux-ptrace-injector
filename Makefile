@@ -88,12 +88,23 @@ ifneq ($(HAVE_MUSL),yes)
 	@echo "NOTE: musl-gcc not found; skipped target_musl_dynamic/target_musl_static"
 endif
 
-test: $(BIN_DIR)/target_multi_thread \
-      $(BIN_DIR)/target_single_thread \
-      $(BIN_DIR)/target_fork \
-      $(BIN_DIR)/target_signals \
-      $(BIN_DIR)/target_signal_stress \
-      $(LIBC_TARGETS)
+# Build every test target binary (the injector itself is built by `all`).
+test-build: $(BIN_DIR)/target_multi_thread \
+            $(BIN_DIR)/target_single_thread \
+            $(BIN_DIR)/target_fork \
+            $(BIN_DIR)/target_signals \
+            $(BIN_DIR)/target_signal_stress \
+            $(LIBC_TARGETS)
 	@echo "Built test targets: $^"
 
-.PHONY: all clean test libc-targets
+# Full test run: clean, build the injector + payloads, build the test target
+# programs, then execute the Python integration suite. Recursive $(MAKE) calls
+# guarantee the steps run in order. `make test` fails if the suite fails.
+PYTHON ?= python3
+test:
+	$(MAKE) clean
+	$(MAKE) all
+	$(MAKE) test-build
+	$(PYTHON) tests/run_tests.py
+
+.PHONY: all clean test test-build libc-targets
