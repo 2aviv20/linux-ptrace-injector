@@ -105,7 +105,7 @@ TARGETS = [
         "alive_after": True,
         "expected": {"shellcode": "PASS", "shared-object": "PASS"},
     },
-        {
+    {
         "name": "target_signals",
         "path": "./bin/target_signals",
         "alive_after": True,
@@ -124,36 +124,57 @@ TARGETS = [
         "expected": {"shellcode": "PASS", "shared-object": "PASS"},
     },
     {
-    "name": "glibc-dynamic",
-    "path": "./bin/target_glibc_dynamic",
-    "alive_after": True,
-    "expected": {
-        "shellcode": "PASS",
-        "shared-object": "PASS",},
+        "name": "glibc-dynamic",
+        "path": "./bin/target_glibc_dynamic",
+        "alive_after": True,
+        "expected": {
+            "shellcode": "PASS",
+            "shared-object": "PASS",
+        },
     },
     {
-    "name": "glibc-static",
-    "path": "./bin/target_glibc_static",
-    "alive_after": True,
-    "expected": {
-        "shellcode": "PASS",
-        "shared-object": "FAIL"},
+        "name": "glibc-static",
+        "path": "./bin/target_glibc_static",
+        "alive_after": True,
+        "expected": {
+            "shellcode": "PASS",
+            "shared-object": "FAIL",
+        },
     },
     {
-    "name": "musl-dynamic",
-    "path": "./bin/target_musl_dynamic",
-    "alive_after": True,
-    "expected": {
-        "shellcode": "PASS",
-        "shared-object": "FAIL"},
+        "name": "musl-dynamic",
+        "path": "./bin/target_musl_dynamic",
+        "alive_after": True,
+        "expected": {
+            "shellcode": "PASS",
+            "shared-object": "FAIL",
+        },
     },
     {
-    "name": "musl-static",
-    "path": "./bin/target_musl_static",
-    "alive_after": True,
-    "expected": {
-        "shellcode": "PASS",
-        "shared-object": "FAIL"},
+        "name": "musl-static",
+        "path": "./bin/target_musl_static",
+        "alive_after": True,
+        "expected": {
+            "shellcode": "PASS",
+            "shared-object": "FAIL",
+        },
+    },
+    {
+        # Payload-failure test: a healthy target, but the injector is pointed at a
+        # bad payload via a per-mode "payloads" override (flag.txt is neither valid
+        # shellcode nor a loadable .so), so injection is expected to FAIL. The
+        # target may not survive a bad payload, so it is not required to stay alive.
+        "name": "bad-payload",
+        "path": "./bin/target_single_thread",
+        "alive_after": False,
+        "payloads": {
+            "shellcode": "./bin/flag.txt",
+            "shared-object": "./bin/flag.txt",
+        },
+        "expected": {
+            "shellcode": "FAIL",
+            "shared-object": "FAIL",
+        },
     },
 ]
 
@@ -286,12 +307,19 @@ def _close_streams(proc):
 # --------------------------------------------------------------------------
 # Injector execution and parsing
 # --------------------------------------------------------------------------
-def run_injector(mode, pid):
+def payload_for(target, mode):
+    """Resolve the payload for a (target, mode): a per-target 'payloads'
+    override if present, else the global default for the mode. This is what
+    lets a specific test use a deliberately-bad payload."""
+    return target.get("payloads", {}).get(mode, PAYLOAD_FOR_MODE[mode])
+
+
+def run_injector(mode, pid, payload):
     """Run the injector once. Returns (exit_code, combined_output, error)."""
     cmd = [
         INJECTOR,
         "--" + mode,
-        PAYLOAD_FOR_MODE[mode],
+        payload,
         str(pid),
         "--test-output",
     ]
@@ -329,7 +357,8 @@ def parse_test_output(output):
         stage, result = match.group(1), match.group(2)
         if stage in stages and stages[stage] != result:
             error = "Duplicate stage %s (%s then %s)" % (
-                stage, stages[stage], result)
+                stage, stages[stage], result
+            )
         stages[stage] = result
     return stages, error
 
@@ -387,7 +416,9 @@ def run_one(target, mode):
         proc = start_target(target)
         result["pid"] = proc.pid
 
-        exit_code, output, error = run_injector(mode, proc.pid)
+        exit_code, output, error = run_injector(
+            mode, proc.pid, payload_for(target, mode)
+        )
         result["exit_code"] = exit_code
         result["output"] = output
         result["error"] = error
@@ -469,8 +500,10 @@ def print_failures(results):
         print()
         print("[%s / %s]" % (res["target"], res["mode"]))
         print("Exit code: %s" % res["exit_code"])
-        print("Target alive after injection: %s"
-              % ("yes" if res["alive"] else "no"))
+        print(
+            "Target alive after injection: %s"
+            % ("yes" if res["alive"] else "no")
+        )
         if res["error"]:
             print("Error: %s" % res["error"])
         if res["parse_error"]:
@@ -487,12 +520,15 @@ def print_failures(results):
 # --------------------------------------------------------------------------
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="Integration test runner for the ptrace injector.")
+        description="Integration test runner for the ptrace injector."
+    )
+    parser.add_argument("--target", help="run only this target (by name)")
     parser.add_argument(
-        "--target", help="run only this target (by name)")
-    parser.add_argument(
-        "--mode", choices=["shellcode", "shared-object", "all"], default="all",
-        help="run only this injection mode (default: all)")
+        "--mode",
+        choices=["shellcode", "shared-object", "all"],
+        default="all",
+        help="run only this injection mode (default: all)",
+    )
     return parser.parse_args(argv)
 
 
@@ -524,15 +560,19 @@ def main(argv):
                 res = run_one(target, mode)
                 results.append(res)
                 pid = res["pid"] if res["pid"] is not None else "-"
-                print("[%s] %s / %s (pid %s)\n"
-                      % (with_icon(res["overall"]), target["name"], mode, pid))
+                print(
+                    "[%s] %s / %s (pid %s)\n"
+                    % (with_icon(res["overall"]), target["name"], mode, pid)
+                )
     except KeyboardInterrupt:
         interrupted = True
         print("\nInterrupted; cleaning up.", file=sys.stderr)
 
     # Per-mode summary tables.
-    for mode, title in (("shellcode", "Shellcode Injection"),
-                        ("shared-object", "Shared Object Injection")):
+    for mode, title in (
+        ("shellcode", "Shellcode Injection"),
+        ("shared-object", "Shared Object Injection"),
+    ):
         mode_results = [r for r in results if r["mode"] == mode]
         if mode_results:
             print_table(title, mode, mode_results)
