@@ -20,5 +20,6 @@ Continue improving comments that explain the overall approach, non-obvious imple
 # Memory-leak checks: 
 Verify both the injector and target process across successful runs, error paths, and repeated injections. Use AddressSanitizer with LeakSanitizer for the injector, and verify that temporary target allocations and mappings are released. Document any resources intentionally retained and their lifetime.
 
+# - done 
 # Two execution modes shellcode/shared library: 
-Support both injection and execution of raw shellcode, as the current implementation does, and injection/loading of a shared library into the remote process.
+# Support both injection and execution of raw shellcode, as the current implementation does, and injection/loading of a shared library into the remote process.

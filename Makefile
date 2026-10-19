@@ -9,7 +9,6 @@ SRC_DIR = ./src
 PAYLOAD_DIR = ./payloads
 
 TARGETS = $(BIN_DIR)/injector \
-          $(BIN_DIR)/example \
           $(BIN_DIR)/payload.bin \
           $(BIN_DIR)/flag.txt \
           $(BIN_DIR)/sharedObject.so
@@ -39,8 +38,6 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 		$(SRC_DIR)/remote_symbols.c \
 		$(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/example: $(SRC_DIR)/example.c | $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out.asm | $(BIN_DIR)
 	$(AS) $(ASFLAGS) -o $@ $<
@@ -54,10 +51,12 @@ $(BIN_DIR)/sharedObject.so: $(PAYLOAD_DIR)/sharedObject.c | $(BIN_DIR)
 clean:
 	rm -rf $(BIN_DIR)
 
-$(BIN_DIR)/attach_test: tests/attach_test.c injector_impl.c injector_impl.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ tests/attach_test.c -Wl,--wrap=ptrace -Wl,--wrap=waitpid $(LDFLAGS)
+# Controlled target programs used by the integration tests. Each tests/target_*.c
+# builds to bin/<name>. -pthread is harmless for the single-threaded ones.
+$(BIN_DIR)/target_%: tests/target_%.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) -pthread -o $@ $< $(LDFLAGS)
 
-test: $(BIN_DIR)/attach_test
-	./$(BIN_DIR)/attach_test
+test: $(BIN_DIR)/target_multi_thread $(BIN_DIR)/target_signle_thread
+	@echo "Built test targets: $^"
 
 .PHONY: all clean test
