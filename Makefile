@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L
+CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -I$(SRC_DIR)
 LDFLAGS =
 LDLIBS = -ldl
 AS = nasm
@@ -7,6 +7,22 @@ ASFLAGS = -f bin
 BIN_DIR = bin
 SRC_DIR = ./src
 PAYLOAD_DIR = ./payloads
+
+# Select the architecture-specific implementation from the host CPU. This is
+# local ptrace injection, so the injector runs on the same CPU as its target;
+# the architecture built in must match the one it runs on. Add a branch here
+# alongside a new src/arch/arch_<arch>.c to support another architecture.
+ARCH := $(shell uname -m)
+ifeq ($(ARCH),x86_64)
+ARCH_SRC = $(SRC_DIR)/arch/arch_x86_64.c
+else ifeq ($(ARCH),aarch64)
+ARCH_SRC = $(SRC_DIR)/arch/arch_aarch64.c
+else
+$(error Unsupported architecture '$(ARCH)': build on x86_64 or aarch64)
+endif
+ARCH_HDRS = $(SRC_DIR)/arch/arch.h \
+            $(SRC_DIR)/arch/x86_64.h \
+            $(SRC_DIR)/arch/aarch64.h
 
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/payload.bin \
@@ -30,7 +46,9 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
                      $(SRC_DIR)/remote_symbols.h \
                      $(SRC_DIR)/test_output.c \
                      $(SRC_DIR)/test_output.h \
-                     $(SRC_DIR)/injector_impl.h | $(BIN_DIR)
+                     $(SRC_DIR)/injector_impl.h \
+                     $(ARCH_SRC) \
+                     $(ARCH_HDRS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ \
 		$(SRC_DIR)/main.c \
 		$(SRC_DIR)/injector_impl.c \
@@ -39,6 +57,7 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 		$(SRC_DIR)/shared_object_injector.c \
 		$(SRC_DIR)/remote_symbols.c \
 		$(SRC_DIR)/test_output.c \
+		$(ARCH_SRC) \
 		$(LDFLAGS) $(LDLIBS)
 
 

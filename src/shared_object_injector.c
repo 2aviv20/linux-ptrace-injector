@@ -54,9 +54,9 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       .remote_memory_size = 0,
       .remote_memory_allocated = 0};
 
-  struct user_regs_struct original_regs;
-  struct user_regs_struct regs;
-  struct user_regs_struct after_regs;
+  arch_regs_t original_regs;
+  arch_regs_t regs;
+  arch_regs_t after_regs;
 
   int result = 1;
 
@@ -111,7 +111,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
   // remoteMmap - allocate memory for the path string you pass to dlopen()
   size_t pathSize = strlen(resolvedPath) + 1;
-  size_t remoteSize = pathSize + 1; // +1 for INT3
+  size_t remoteSize = pathSize + ARCH_BREAKPOINT_LEN; // room for the return trap
 
   unsigned long remoteAddress = 0;
 
@@ -143,63 +143,47 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   }
   reportTestResult("WRITE_PATH", TEST_RESULT_PASS);
 
-  unsigned char int3 = 0xCC;
-
-  /* WRITE_TRAP: write the int3 return-trap byte just past the path string. */
+  /* WRITE_TRAP: write the software-breakpoint return trap just past the path
+   * string. The opcode and its width are architecture-specific (x86-64 int3,
+   * arm64 brk), supplied by the arch layer. */
+  unsigned char trap_insn[] = ARCH_BREAKPOINT_BYTES;
   if (writePayloadToProcess(
           pid,
-          &int3,
-          sizeof(int3),
+          trap_insn,
+          sizeof(trap_insn),
           trapAddress) != 0)
   {
     reportTestResult("WRITE_TRAP", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to write INT3\n");
+    fprintf(stderr, "Failed to write return trap\n");
     goto cleanup;
   }
   reportTestResult("WRITE_TRAP", TEST_RESULT_PASS);
 
-  /*
-   * System V AMD64 ABI: on entry to a function RSP must satisfy
-   * (RSP % 16) == 8, i.e. the stack is 16-byte aligned *before* the
-   * call pushes the 8-byte return address. The target was stopped at
-   * an arbitrary point, so its RSP alignment is unknown. Align down to
-   * 16, then push the return address so dlopen's SSE code (movaps)
-   * doesn't fault.
-   */
-  regs.rsp &= ~(uint64_t)0xF;
-  regs.rsp -= sizeof(uint64_t);
-
-  uintptr_t returnAddress = trapAddress;
-
-  /* PREPARE_REMOTE_CALL: push the int3 trap as dlopen's return address onto the
-   * aligned stack so the call traps back to us when it returns. */
-  if (writePayloadToProcess(
-          pid,
-          &returnAddress,
-          sizeof(returnAddress),
-          regs.rsp) != 0)
+  /* PREPARE_REMOTE_CALL: build the call frame for dlopen(path, RTLD_NOW) so it
+   * traps back to us on return. The arch layer handles stack alignment and the
+   * return-address convention (pushed on x86-64, link register on arm64) and
+   * places the arguments and entry point in `regs`. */
+  const unsigned long call_args[2] = {remotePathAddress, (unsigned long)RTLD_NOW};
+  if (arch_setup_call(pid, &regs, dlopen_address, trapAddress, call_args, 2) != 0)
   {
     reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to write fake return address\n");
+    fprintf(stderr, "Failed to set up remote dlopen call frame\n");
     goto cleanup;
   }
   reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_PASS);
 
-  // remote dlopen(path, RTLD_NOW)
-  regs.rdi = remotePathAddress;
-  regs.rsi = RTLD_NOW;
-  regs.rip = dlopen_address;
-
   /*
-   * The target was likely stopped inside a blocking syscall (e.g. read()
-   * from fgets). Its orig_rax still holds that syscall number and rax holds
-   * -ERESTARTSYS, so on PTRACE_CONT the kernel would "restart" the syscall:
-   * it rewinds RIP by 2 to re-run the `syscall` instruction and reloads rax
-   * from orig_rax, clobbering the RIP we just set to dlopen. Setting
-   * orig_rax to -1 tells the kernel we are not in a syscall, which disables
-   * that restart path so control actually enters dlopen.
+   * The target was likely stopped inside a blocking syscall; left as-is the
+   * kernel would restart it on resume and clobber the instruction pointer we
+   * set to dlopen. Cancel the restart via the arch layer (x86-64 clears
+   * orig_rax; arm64 writes NT_ARM_SYSTEM_CALL).
    */
-  regs.orig_rax = (unsigned long long)-1;
+  if (arch_suppress_syscall_restart(pid, &regs) != 0)
+  {
+    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
+    fprintf(stderr, "Failed to suppress syscall restart\n");
+    goto cleanup;
+  }
 
   /* SET_REGISTERS */
   if (setRegs(pid, &regs) != 0)
@@ -261,17 +245,18 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
         goto cleanup;
       }
 
-      if (after_regs.rip != trapAddress + 1)
+      if (arch_get_ip(&after_regs) !=
+          arch_expected_pc_after_breakpoint(trapAddress))
       {
         reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
-                "SIGTRAP came from unexpected RIP: 0x%llx\n",
-                after_regs.rip);
+                "SIGTRAP came from unexpected IP: 0x%lx\n",
+                arch_get_ip(&after_regs));
 
         goto cleanup;
       }
 
-      if (after_regs.rax == 0)
+      if (arch_get_ret(&after_regs) == 0)
       {
         reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
@@ -280,8 +265,8 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       }
 
       DEBUG_PRINT(
-          "Remote dlopen returned handle: 0x%llx\n",
-          after_regs.rax);
+          "Remote dlopen returned handle: 0x%lx\n",
+          arch_get_ret(&after_regs));
 
       break;
     }
@@ -320,13 +305,13 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
        the fault address, and the arguments we set up so we can tell
        whether dlopen itself faulted and on what. */
     {
-      struct user_regs_struct crash_regs;
+      arch_regs_t crash_regs;
       siginfo_t crash_info;
       if (getRegisters(pid, &crash_regs) == 0)
         fprintf(stderr,
-                "  rip=0x%llx rsp=0x%llx rdi=0x%llx rsi=0x%llx\n",
-                crash_regs.rip, crash_regs.rsp,
-                crash_regs.rdi, crash_regs.rsi);
+                "  ip=0x%lx sp=0x%lx arg0=0x%lx arg1=0x%lx\n",
+                arch_get_ip(&crash_regs), arch_get_sp(&crash_regs),
+                arch_get_arg(&crash_regs, 0), arch_get_arg(&crash_regs, 1));
       if (ptrace(PTRACE_GETSIGINFO, pid, NULL, &crash_info) == 0)
         fprintf(stderr,
                 "  si_code=%d fault_addr=%p\n",
@@ -345,7 +330,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   /* Reached only via the successful break above: expected SIGTRAP at
    * trapAddress+1 with a non-zero handle. */
   reportTestResult("REMOTE_DLOPEN", TEST_RESULT_PASS);
-  DEBUG_PRINT("dlopen handle: 0x%llx\n", after_regs.rax);
+  DEBUG_PRINT("dlopen handle: 0x%lx\n", arch_get_ret(&after_regs));
 
   /* RESTORE_REGISTERS */
   if (setRegs(pid, &original_regs) != 0)

@@ -54,7 +54,7 @@ int destroyInjectorContext(InjectorContext *ctx)
 
 int remoteMunmap(pid_t pid, unsigned long address, size_t size)
 {
-  struct user_regs_struct regs, original_regs;
+  arch_regs_t regs, original_regs;
   unsigned long syscall_addr;
 
   if (getRegisters(pid, &original_regs) != 0)
@@ -65,10 +65,8 @@ int remoteMunmap(pid_t pid, unsigned long address, size_t size)
 
   regs = original_regs;
 
-  regs.rax = SYS_munmap;
-  regs.rdi = address;
-  regs.rsi = size;
-  regs.rip = syscall_addr;
+  const unsigned long args[2] = {address, size};
+  arch_setup_syscall(&regs, syscall_addr, SYS_munmap, args, 2);
 
   if (setRegs(pid, &regs) != 0)
     return 1;
@@ -104,7 +102,7 @@ int remoteMunmap(pid_t pid, unsigned long address, size_t size)
     return 1;
   }
 
-  long result = (long)regs.rax;
+  long result = (long)arch_get_ret(&regs);
 
   // munmap returns 0 on success.
   if (result != 0)
@@ -140,6 +138,12 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
   unsigned long start, end;
   char perms[5];
 
+  /* The syscall-entry instruction is architecture-specific (x86-64 `syscall`
+   * = 0f 05; arm64 `svc #0` = 01 00 00 d4). Match whatever this build's arch
+   * layer defines; it is at most 4 bytes, so one PEEKTEXT word covers it. */
+  const unsigned char insn[] = ARCH_SYSCALL_INSN_BYTES;
+  const size_t insn_len = ARCH_SYSCALL_INSN_LEN;
+
   snprintf(maps_path, sizeof(maps_path), "/proc/%d/maps", pid);
   maps_file = fopen(maps_path, "r");
 
@@ -157,19 +161,17 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
     if (perms[2] != 'x')
       continue;
 
-    for (unsigned long addr = start; addr < end - 1; addr++)
+    for (unsigned long addr = start; addr + insn_len <= end; addr++)
     {
-      unsigned char buf[2];
       errno = 0;
-
       long val = ptrace(PTRACE_PEEKTEXT, pid, addr, NULL);
       if (errno != 0)
         break;
 
-      buf[0] = val & 0xFF;
-      buf[1] = (val >> 8) & 0xFF;
+      unsigned char buf[sizeof(long)];
+      memcpy(buf, &val, sizeof(val));
 
-      if (buf[0] == 0x0f && buf[1] == 0x05)
+      if (memcmp(buf, insn, insn_len) == 0)
       {
         *syscall_addr = addr;
         fclose(maps_file);
@@ -207,26 +209,28 @@ int loadPayloadFile(const char *path, unsigned char **payload,
     goto cleanup;
   }
 
+  /* Prepend an architecture-appropriate NOP landing pad (two 0x90 on x86-64,
+   * one 4-byte nop on arm64) without modifying the file contents. */
+  const unsigned char nop_prefix[] = ARCH_NOP_PREFIX_BYTES;
+  const size_t nop_len = ARCH_NOP_PREFIX_LEN;
+
   *payload_size = (size_t)file_size;
-  // Allocate space for the payload plus a 2-byte NOP prefix.
-  buffer = malloc(*payload_size + 2);
+  buffer = malloc(*payload_size + nop_len);
   if (buffer == NULL)
   {
     fprintf(stderr, "Error: Memory allocation failed\n");
     goto cleanup;
   }
-  // Prepend two NOP instructions without modifying the file contents.
-  buffer[0] = 0x90;
-  buffer[1] = 0x90;
+  memcpy(buffer, nop_prefix, nop_len);
 
-  // buffer + 2  : the original file data is preserved and shifted by two bytes in memory
-  if (fread(buffer + 2, 1, *payload_size, file) != *payload_size)
+  // buffer + nop_len : the original file data is preserved, shifted in memory.
+  if (fread(buffer + nop_len, 1, *payload_size, file) != *payload_size)
   {
     fprintf(stderr, "Error: Failed to read complete payload file\n");
     goto cleanup;
   }
 
-  *payload_size += 2;
+  *payload_size += nop_len;
   // Transfer ownership of the buffer to the caller; skip the free below.
   *payload = buffer;
   buffer = NULL;
@@ -240,7 +244,7 @@ cleanup:
 
 int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long *address)
 {
-  struct user_regs_struct regs, original_regs;
+  arch_regs_t regs, original_regs;
 
   if (getRegisters(pid, &original_regs) != 0)
     return 1;
@@ -248,18 +252,19 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
   // Preserve all register values and modify only
   // the registers required for the mmap syscall.
   regs = original_regs;
-  
-  // Set up the mmap syscall according to the x86-64 Linux syscall ABI.
-  regs.rax = SYS_mmap;
-  regs.rdi = 0;    // addr = NULL
-  regs.rsi = size; // requested mapping size
-  regs.rdx = PROT_READ | PROT_WRITE | PROT_EXEC;
-  regs.r10 = MAP_PRIVATE | MAP_ANONYMOUS;
-  regs.r8 = -1; // fd = -1 for anonymous mapping
-  regs.r9 = 0;  // offset = 0
 
-  // Force execution to start exactly at a `syscall` instruction.
-  regs.rip = syscall_addr;
+  // mmap(NULL, size, PROT_READ|WRITE|EXEC, MAP_PRIVATE|ANON, -1, 0).
+  // The arch layer places the number and args in the right registers and
+  // points execution at the syscall instruction.
+  const unsigned long args[6] = {
+      0,                                   // addr = NULL
+      size,                                // requested mapping size
+      PROT_READ | PROT_WRITE | PROT_EXEC,  // prot
+      MAP_PRIVATE | MAP_ANONYMOUS,         // flags
+      (unsigned long)-1,                   // fd = -1 (anonymous)
+      0                                    // offset = 0
+  };
+  arch_setup_syscall(&regs, syscall_addr, SYS_mmap, args, 6);
 
   if (setRegs(pid, &regs) != 0)
     return 1;
@@ -312,7 +317,7 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
   // [-4095, -1] represent failures.
   //
   // Values outside that range are not treated as errno results.
-  long result = (long)regs.rax;
+  long result = (long)arch_get_ret(&regs);
 
   if (result < 0 && result >= -4095)
   {
@@ -324,8 +329,8 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
     return 1;
   }
 
-  // mmap succeeded, so RAX contains the mapped address.
-  *address = regs.rax;
+  // mmap succeeded, so the result register holds the mapped address.
+  *address = arch_get_ret(&regs);
 
   printf("DEBUG: mmap returned 0x%lx\n", *address);
 
@@ -352,7 +357,7 @@ int processContinue(InjectorContext *ctx)
 int singleStepPayload(pid_t pid, int max_steps)
 {
   int status;
-  struct user_regs_struct regs;
+  arch_regs_t regs;
 
   DEBUG_PRINT("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
   DEBUG_PRINT("╔════════════════════════════════════════════════════════════════╗\n");
@@ -377,8 +382,8 @@ int singleStepPayload(pid_t pid, int max_steps)
       return 1;
     }
 
-    DEBUG_PRINT("║ Step %3d │ RIP: 0x%016lx │ RAX: 0x%016lx │ RSP: 0x%016lx ║\n",
-           step, regs.rip, regs.rax, regs.rsp);
+    DEBUG_PRINT("║ Step %3d │ IP: 0x%016lx │ RET: 0x%016lx │ SP: 0x%016lx ║\n",
+           step, arch_get_ip(&regs), arch_get_ret(&regs), arch_get_sp(&regs));
 
     if (WIFEXITED(status))
     {
@@ -405,19 +410,15 @@ int singleStepPayload(pid_t pid, int max_steps)
       }
 
       /*
-       * Detect the payload's terminating int3 (0xCC). We can't use si_code:
-       * single-stepping a `syscall` instruction also yields a SIGTRAP that is
-       * not TRAP_TRACE, which would falsely look like completion. Instead,
-       * after a step RIP points just past the instruction just executed, so
-       * read the byte at RIP-1: if it is 0xCC an int3 ran and the payload has
-       * finished. The caller then restores the original registers.
+       * Detect the payload's terminating software breakpoint. The arch layer
+       * knows the opcode and whether the trap advances the instruction pointer
+       * (x86-64 int3 does; arm64 brk does not), so it inspects the right bytes.
+       * We can't use si_code: single-stepping a syscall also yields a SIGTRAP
+       * that is not TRAP_TRACE, which would falsely look like completion.
        */
-      errno = 0;
-      long word = ptrace(PTRACE_PEEKTEXT, pid,
-                         (void *)(regs.rip - 1), NULL);
-      if (!(word == -1 && errno != 0) && (unsigned char)word == 0xCC)
+      if (arch_hit_breakpoint(pid, &regs))
       {
-        DEBUG_PRINT("║ ✓ Payload reached terminating int3 at step %d\n", step);
+        DEBUG_PRINT("║ ✓ Payload reached terminating breakpoint at step %d\n", step);
         DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
         return 0;
       }
@@ -640,24 +641,6 @@ void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size)
   free(remote_buffer);
 }
 
-void printAllRegisters(struct user_regs_struct *regs)
-{
-  printf("\n╔════════════════════════════════════════════════════════════════╗\n");
-  printf("║                      PROCESS REGISTERS                         ║\n");
-  printf("╠════════════════════════════════════════════════════════════════╣\n");
-  printf("║ RAX: 0x%016lx  │  RBX: 0x%016lx ║\n", regs->rax, regs->rbx);
-  printf("║ RCX: 0x%016lx  │  RDX: 0x%016lx ║\n", regs->rcx, regs->rdx);
-  printf("║ RSI: 0x%016lx  │  RDI: 0x%016lx ║\n", regs->rsi, regs->rdi);
-  printf("║ RBP: 0x%016lx  │  RSP: 0x%016lx ║\n", regs->rbp, regs->rsp);
-  printf("║ R8:  0x%016lx  │  R9:  0x%016lx ║\n", regs->r8, regs->r9);
-  printf("║ R10: 0x%016lx  │  R11: 0x%016lx ║\n", regs->r10, regs->r11);
-  printf("║ R12: 0x%016lx  │  R13: 0x%016lx ║\n", regs->r12, regs->r13);
-  printf("║ R14: 0x%016lx  │  R15: 0x%016lx ║\n", regs->r14, regs->r15);
-  printf("║ RIP: 0x%016lx  │ RFLAGS: 0x%016lx ║\n", regs->rip, regs->eflags);
-  printf("║ CS:  0x%04llx              │  SS:  0x%04llx             ║\n", regs->cs, regs->ss);
-  printf("╚════════════════════════════════════════════════════════════════╝\n\n");
-}
-
 void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes)
 {
   unsigned char *stack_data = malloc(num_bytes);
@@ -734,22 +717,14 @@ int detachFromProcess(InjectorContext *ctx)
   return 0;
 }
 
-int getRegisters(pid_t pid, struct user_regs_struct *regs)
+int getRegisters(pid_t pid, arch_regs_t *regs)
 {
-  if (ptrace(PTRACE_GETREGS, pid, NULL, regs) == -1)
-  {
-    perror("ptrace GETREGS failed");
-    return 1;
-  }
-  return 0;
+  /* Register access is architecture-specific (PTRACE_GETREGS on x86-64,
+   * PTRACE_GETREGSET on arm64); the arch layer picks the right mechanism. */
+  return arch_get_regs(pid, regs);
 }
 
-int setRegs(pid_t pid, struct user_regs_struct *regs)
+int setRegs(pid_t pid, arch_regs_t *regs)
 {
-  if (ptrace(PTRACE_SETREGS, pid, NULL, regs) == -1)
-  {
-    perror("ptrace SETREGS failed");
-    return 1;
-  }
-  return 0;
+  return arch_set_regs(pid, regs);
 }

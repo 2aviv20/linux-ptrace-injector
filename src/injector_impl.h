@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <sys/uio.h>
 #include <sys/types.h>
+#include "arch/arch.h"
 /*
  * Diagnostic output helper.
  *
@@ -78,11 +79,11 @@ int attachToProcess(InjectorContext *ctx, pid_t pid);
 int writePayloadToProcess(pid_t pid, const unsigned char *payload, size_t payload_size, unsigned long address);
 int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_t size);
 void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size);
-void printAllRegisters(struct user_regs_struct *regs);
 void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes);
 int detachFromProcess(InjectorContext *ctx);
-int getRegisters(pid_t pid, struct user_regs_struct *regs);
-int setRegs(pid_t pid, struct user_regs_struct *regs);
+/* Thin wrappers over the arch register I/O (arch_get_regs/arch_set_regs). */
+int getRegisters(pid_t pid, arch_regs_t *regs);
+int setRegs(pid_t pid, arch_regs_t *regs);
 enum StopReason classifyAttachStop(int status, const siginfo_t *info);
 
 #endif

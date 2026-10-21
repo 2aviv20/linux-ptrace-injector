@@ -16,8 +16,8 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   unsigned long address = 0;
   unsigned long syscall_addr = 0;
   size_t payload_size;
-  struct user_regs_struct regs;
-  struct user_regs_struct original_regs;
+  arch_regs_t regs;
+  arch_regs_t original_regs;
   int result = 1;
 
   g_debug = debug;
@@ -94,17 +94,21 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
    * (e.g. the read() it was blocked in) after the payload finishes, instead
    * of running off into spent payload memory and crashing. */
   original_regs = regs;
-  regs.rip = address + rip_offset;
+  arch_set_ip(&regs, address + rip_offset);
 
   /*
    * The target is likely stopped inside a blocking syscall (read() from
-   * fgets). Leaving orig_rax at that syscall number makes the kernel try to
-   * "restart" it on resume: it rewinds RIP by 2 and reloads rax, which both
-   * shifts where the payload starts and confuses single-step classification.
-   * Setting orig_rax to -1 tells the kernel we are not in a syscall, so the
-   * payload starts exactly at rip_offset.
+   * fgets). Left as-is, the kernel would "restart" that syscall on resume,
+   * rewinding the instruction pointer and shifting where the payload starts.
+   * The arch layer cancels the restart so the payload begins exactly at
+   * rip_offset (x86-64 clears orig_rax here; arm64 writes NT_ARM_SYSTEM_CALL).
    */
-  regs.orig_rax = (unsigned long long)-1;
+  if (arch_suppress_syscall_restart(pid, &regs) != 0)
+  {
+    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
+    fprintf(stderr, "Failed to suppress syscall restart\n");
+    goto cleanup;
+  }
 
   /* SET_REGISTERS */
   if (setRegs(pid, &regs) != 0)
@@ -118,7 +122,7 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
 
   if (g_debug)
   {
-    struct user_regs_struct verify_regs;
+    arch_regs_t verify_regs;
     if (getRegisters(pid, &verify_regs) != 0)
     {
       fprintf(stderr, "Failed to verify registers\n");
@@ -126,19 +130,19 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
     }
 
     printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
-    printf("   Expected RIP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
-    printf("   Actual RIP:   0x%016lx\n", verify_regs.rip);
-    if (verify_regs.rip != address + rip_offset)
+    printf("   Expected IP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
+    printf("   Actual IP:   0x%016lx\n", arch_get_ip(&verify_regs));
+    if (arch_get_ip(&verify_regs) != address + rip_offset)
     {
-      printf("   ⚠️  RIP offset mismatch (kernel may adjust on single-step)\n\n");
+      printf("   ⚠️  IP offset mismatch (kernel may adjust on single-step)\n\n");
     }
     else
     {
-      printf("   ✓ RIP correctly set\n\n");
+      printf("   ✓ IP correctly set\n\n");
     }
 
-    printAllRegisters(&verify_regs);
-    printRemoteStack(pid, verify_regs.rsp, 256);
+    arch_print_registers(&verify_regs);
+    printRemoteStack(pid, arch_get_sp(&verify_regs), 256);
   }
 
   /* EXECUTE_PAYLOAD: single-step until the payload's terminating int3. */
