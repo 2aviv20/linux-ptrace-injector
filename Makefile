@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -I$(SRC_DIR) -I$(ARCH_DIR)
+CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L $(addprefix -I,$(INCLUDE_DIRS))
 LDFLAGS =
 LDLIBS = -ldl
 AS = nasm
@@ -29,6 +29,31 @@ ARCH_SRC = $(ARCH_DIR)/cpu_architecture.c \
            $(ARCH_DIR)/arm64.c
 ARCH_HDRS = $(ARCH_DIR)/cpu_architecture.h
 
+# Each injector module lives in its own folder under src/ (module/module.{c,h}),
+# with main.c at the src root. Every folder is added to the include path so the
+# sources keep using `#include "module.h"` without path prefixes.
+MODULE_DIRS = injector_impl \
+              input_from_user \
+              shellcode_injector \
+              shared_object_injector \
+              remote_symbols \
+              test_output
+INCLUDE_DIRS = $(SRC_DIR) $(ARCH_DIR) $(addprefix $(SRC_DIR)/,$(MODULE_DIRS))
+
+INJECTOR_SRC = $(SRC_DIR)/main.c \
+               $(SRC_DIR)/injector_impl/injector_impl.c \
+               $(SRC_DIR)/input_from_user/input_from_user.c \
+               $(SRC_DIR)/shellcode_injector/shellcode_injector.c \
+               $(SRC_DIR)/shared_object_injector/shared_object_injector.c \
+               $(SRC_DIR)/remote_symbols/remote_symbols.c \
+               $(SRC_DIR)/test_output/test_output.c
+INJECTOR_HDRS = $(SRC_DIR)/injector_impl/injector_impl.h \
+                $(SRC_DIR)/input_from_user/input_from_user.h \
+                $(SRC_DIR)/shellcode_injector/shellcode_injector.h \
+                $(SRC_DIR)/shared_object_injector/shared_object_injector.h \
+                $(SRC_DIR)/remote_symbols/remote_symbols.h \
+                $(SRC_DIR)/test_output/test_output.h
+
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/payload.bin \
           $(BIN_DIR)/flag.txt \
@@ -39,31 +64,9 @@ all: $(TARGETS)
 $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
-$(BIN_DIR)/injector: $(SRC_DIR)/main.c \
-                     $(SRC_DIR)/injector_impl.c \
-                     $(SRC_DIR)/input_from_user.c \
-                     $(SRC_DIR)/input_from_user.h \
-                     $(SRC_DIR)/shellcode_injector.c \
-                     $(SRC_DIR)/shellcode_injector.h \
-                     $(SRC_DIR)/shared_object_injector.c \
-                     $(SRC_DIR)/shared_object_injector.h \
-                     $(SRC_DIR)/remote_symbols.c \
-                     $(SRC_DIR)/remote_symbols.h \
-                     $(SRC_DIR)/test_output.c \
-                     $(SRC_DIR)/test_output.h \
-                     $(SRC_DIR)/injector_impl.h \
-                     $(ARCH_SRC) \
-                     $(ARCH_HDRS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ \
-		$(SRC_DIR)/main.c \
-		$(SRC_DIR)/injector_impl.c \
-		$(SRC_DIR)/input_from_user.c \
-		$(SRC_DIR)/shellcode_injector.c \
-		$(SRC_DIR)/shared_object_injector.c \
-		$(SRC_DIR)/remote_symbols.c \
-		$(SRC_DIR)/test_output.c \
-		$(ARCH_SRC) \
-		$(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/injector: $(INJECTOR_SRC) $(INJECTOR_HDRS) \
+                     $(ARCH_SRC) $(ARCH_HDRS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -o $@ $(INJECTOR_SRC) $(ARCH_SRC) $(LDFLAGS) $(LDLIBS)
 
 
 ifeq ($(filter aarch64 arm64,$(HOST_ARCH)),)
