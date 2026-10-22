@@ -8,6 +8,15 @@ BIN_DIR = bin
 SRC_DIR = ./src
 PAYLOAD_DIR = ./payloads
 
+# payload.bin is architecture-specific machine code, so assemble the source that
+# matches the CPU we are building on (same policy as cpu_architecture.c: the
+# injector and its payload run on the host that built them).
+#   x86-64 -> NASM flat binary from payload_std_out.asm
+#   arm64  -> GNU as + objcopy (raw .text) from payload_std_out_arm64.s
+HOST_ARCH := $(shell uname -m)
+GNU_AS  ?= as
+OBJCOPY ?= objcopy
+
 # Per-CPU code lives in src/cpu_architecture.c, which selects x86-64 or arm64 internally
 # with #if. This is local ptrace injection, so the injector runs on the same
 # CPU it was built on; the compiler keeps only the matching branch.
@@ -51,8 +60,17 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 		$(LDFLAGS) $(LDLIBS)
 
 
+ifeq ($(filter aarch64 arm64,$(HOST_ARCH)),)
+# x86-64 (and any other host NASM targets): flat binary straight from NASM.
 $(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out.asm | $(BIN_DIR)
 	$(AS) $(ASFLAGS) -o $@ $<
+else
+# arm64: assemble to an object, then strip it down to the raw .text bytes.
+$(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out_arm64.s | $(BIN_DIR)
+	$(GNU_AS) $< -o $(BIN_DIR)/payload.o
+	$(OBJCOPY) -O binary --only-section=.text $(BIN_DIR)/payload.o $@
+	rm -f $(BIN_DIR)/payload.o
+endif
 
 $(BIN_DIR)/flag.txt: $(PAYLOAD_DIR)/flag.txt | $(BIN_DIR)
 	cp $< $@
