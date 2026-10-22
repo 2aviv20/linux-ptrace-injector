@@ -161,7 +161,15 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
     if (perms[2] != 'x')
       continue;
 
-    for (unsigned long addr = start; addr + insn_len <= end; addr++)
+    /* Instructions must sit on an arch-specific boundary (1 byte on x86-64's
+     * variable-length ISA, 4 bytes on arm64). Align the start and step by that
+     * so we only match real, executable instructions -- never a byte sequence
+     * that merely straddles two instructions at an unusable (e.g. unaligned)
+     * address, which on arm64 would fault the tracee when used as PC. */
+    unsigned long first = (start + (SYSCALL_INSN_ALIGN - 1)) &
+                          ~((unsigned long)SYSCALL_INSN_ALIGN - 1);
+    for (unsigned long addr = first; addr + insn_len <= end;
+         addr += SYSCALL_INSN_ALIGN)
     {
       errno = 0;
       long val = ptrace(PTRACE_PEEKTEXT, pid, addr, NULL);

@@ -25,6 +25,7 @@ typedef struct user_regs_struct Regs;
 #define BREAKPOINT_LEN 1
 #define SYSCALL_INSN_BYTES {0x0F, 0x05} /* syscall */
 #define SYSCALL_INSN_LEN 2
+#define SYSCALL_INSN_ALIGN 1 /* x86-64 is variable-length: scan every byte */
 #define NOP_PREFIX_BYTES {0x90, 0x90}   /* landing pad prepended to shellcode */
 #define NOP_PREFIX_LEN 2
 
@@ -38,6 +39,7 @@ typedef struct user_pt_regs Regs;
 #define BREAKPOINT_LEN 4
 #define SYSCALL_INSN_BYTES {0x01, 0x00, 0x00, 0xD4} /* svc #0 == 0xD4000001 LE */
 #define SYSCALL_INSN_LEN 4
+#define SYSCALL_INSN_ALIGN 4 /* arm64 instructions are 4-byte aligned, fixed width */
 #define NOP_PREFIX_BYTES {0x1F, 0x20, 0x03, 0xD5}   /* nop == 0xD503201F LE */
 #define NOP_PREFIX_LEN 4
 
