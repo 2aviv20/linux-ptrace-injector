@@ -166,8 +166,7 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
      * so we only match real, executable instructions -- never a byte sequence
      * that merely straddles two instructions at an unusable (e.g. unaligned)
      * address, which on arm64 would fault the tracee when used as PC. */
-    unsigned long first = (start + (INSTRUCTION_ALIGNMENT - 1)) &
-                          ~((unsigned long)INSTRUCTION_ALIGNMENT - 1);
+    unsigned long first = alignUp(start);
     for (unsigned long addr = first; addr + insn_len <= end;
          addr += INSTRUCTION_ALIGNMENT)
     {

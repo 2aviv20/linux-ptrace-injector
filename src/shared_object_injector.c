@@ -116,8 +116,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
    * on arm64; any byte on x86-64). Round the path length up so the trap -- and
    * the address dlopen returns to -- is always a fetchable PC; an unaligned one
    * faults with SIGBUS on arm64. */
-  size_t trapOffset = (pathSize + (INSTRUCTION_ALIGNMENT - 1)) &
-                      ~((size_t)INSTRUCTION_ALIGNMENT - 1);
+  size_t trapOffset = alignUp(pathSize);
   size_t remoteSize = trapOffset + BREAKPOINT_LEN; // path + aligned return trap
 
   unsigned long remoteAddress = 0;

@@ -11,7 +11,7 @@ PAYLOAD_DIR = ./payloads
 # payload.bin is architecture-specific machine code, so assemble the source that
 # matches the CPU we are building on (same policy as cpu_architecture.c: the
 # injector and its payload run on the host that built them).
-#   x86-64 -> NASM flat binary from payload_std_out.asm
+#   x86-64 -> NASM flat binary from payload_std_out_x86_64.asm
 #   arm64  -> GNU as + objcopy (raw .text) from payload_std_out_arm64.s
 HOST_ARCH := $(shell uname -m)
 GNU_AS  ?= as
@@ -62,7 +62,7 @@ $(BIN_DIR)/injector: $(SRC_DIR)/main.c \
 
 ifeq ($(filter aarch64 arm64,$(HOST_ARCH)),)
 # x86-64 (and any other host NASM targets): flat binary straight from NASM.
-$(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out.asm | $(BIN_DIR)
+$(BIN_DIR)/payload.bin: $(PAYLOAD_DIR)/payload_std_out_x86_64.asm | $(BIN_DIR)
 	$(AS) $(ASFLAGS) -o $@ $<
 else
 # arm64: assemble to an object, then strip it down to the raw .text bytes.

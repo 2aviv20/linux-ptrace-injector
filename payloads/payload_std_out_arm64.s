@@ -1,4 +1,4 @@
-// payload_std_out_arm64.s — AArch64 port of payload_std_out.asm
+// payload_std_out_arm64.s — AArch64 port of payload_std_out_x86_64.asm
 //
 // Opens ./bin/flag.txt, reads it in a loop and writes the contents to stdout,
 // then closes the file and hands control back to the injector with `brk #0`

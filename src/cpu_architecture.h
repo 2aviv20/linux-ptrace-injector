@@ -52,6 +52,14 @@ typedef struct user_pt_regs Regs;
 #error "unsupported architecture: build for x86-64 or arm64 (aarch64)"
 #endif
 
+/* Aligns an address to the next valid instruction boundary:
+ * 1-byte alignment on x86-64, 4-byte alignment on AArch64.  */
+static inline unsigned long alignUp(unsigned long value)
+{
+  return (value + INSTRUCTION_ALIGNMENT - 1) &
+         ~((unsigned long)INSTRUCTION_ALIGNMENT - 1);
+}
+
 /* --- register field accessors (hide rip vs pc, rax vs x0, ...) --- */
 
 static inline unsigned long getInstructionPointer(const Regs *r)
