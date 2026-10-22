@@ -10,9 +10,9 @@
  * software-breakpoint and syscall opcodes, and the calling convention. This is
  * local ptrace injection, so the injector runs on the same CPU as its target
  * and exactly one architecture is compiled in. The block below selects the
- * types, opcodes, and uname string for that CPU; the small accessors and the
- * functions in cpu_architecture.c keep both architectures side by side under #if so each
- * operation can be read in one spot. Supported: x86-64 and arm64 (aarch64).
+ * types, opcodes, and uname string for that CPU. The small accessors live here;
+ * the heavier operations are dispatched by cpu_architecture.c to per-arch bodies
+ * in intel64.c and arm64.c. Supported: x86-64 and arm64 (aarch64).
  */
 
 #if defined(__x86_64__)
@@ -129,7 +129,7 @@ static inline unsigned long expectedInstructionPointerAfterBreakpoint(unsigned l
 #endif
 }
 
-/* --- operations with real work, implemented in cpu_architecture.c --- */
+/* --- operations with real work, dispatched by cpu_architecture.c --- */
 
 /* Read / write the tracee's general-purpose registers. Return 0 on success. */
 int getRegisters(pid_t pid, Regs *regs);

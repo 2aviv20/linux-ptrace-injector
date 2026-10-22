@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -I$(SRC_DIR)
+CFLAGS = -Wall -Wextra -g -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -I$(SRC_DIR) -I$(ARCH_DIR)
 LDFLAGS =
 LDLIBS = -ldl
 AS = nasm
@@ -17,11 +17,17 @@ HOST_ARCH := $(shell uname -m)
 GNU_AS  ?= as
 OBJCOPY ?= objcopy
 
-# Per-CPU code lives in src/cpu_architecture.c, which selects x86-64 or arm64 internally
-# with #if. This is local ptrace injection, so the injector runs on the same
-# CPU it was built on; the compiler keeps only the matching branch.
-ARCH_SRC = $(SRC_DIR)/cpu_architecture.c
-ARCH_HDRS = $(SRC_DIR)/cpu_architecture.h
+# Per-CPU code lives in src/cpu_architecture/: cpu_architecture.c dispatches to
+# the per-arch bodies in intel64.c (*_x64) and arm64.c (*_arm64). This is local
+# ptrace injection, so the injector runs on the same CPU it was built on; each
+# arch file is wrapped in #if, so the non-matching one compiles to nothing.
+# ARCH_DIR is also on the include path (see CFLAGS) so the rest of the tree can
+# still `#include "cpu_architecture.h"`.
+ARCH_DIR = $(SRC_DIR)/cpu_architecture
+ARCH_SRC = $(ARCH_DIR)/cpu_architecture.c \
+           $(ARCH_DIR)/intel64.c \
+           $(ARCH_DIR)/arm64.c
+ARCH_HDRS = $(ARCH_DIR)/cpu_architecture.h
 
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/payload.bin \
