@@ -8,43 +8,7 @@
 #include "remote_symbols.h"
 #include "test_output.h"
 #include <signal.h>
-// attach
-//  |
-// save registers
-//  |
-// resolve dlopen
-//  |
-// remote mmap
-//  |
-// write "/path/payload.so"
-//  |
-// write INT3
-//  |
-// push INT3 address onto target stack
-//  |
-// RDI = path
-// RSI = RTLD_NOW
-// RIP = dlopen
-//  |
-// PTRACE_CONT
-//  |
-// dlopen loads .so
-//  |
-// constructor executes
-//  |
-// dlopen returns
-//  |
-// RET -> INT3
-//  |
-// SIGTRAP
-//  |
-// read RAX
-//  |
-// restore original registers
-//  |
-// munmap
-//  |
-// detach
+
 int sharedObjectInjector(pid_t pid, const char *path, int debug)
 {
   InjectorContext ctx = {
@@ -220,113 +184,67 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   while (1)
   {
     pid_t wait_result = waitpid(pid, &status, 0);
-
     if (wait_result == -1)
     {
       if (errno == EINTR)
-        continue;
-
-      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
+        continue; /* just an interrupted wait, retry */
       perror("waitpid");
+      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
       goto cleanup;
     }
 
-    int stop_signal = WIFSTOPPED(status) ? WSTOPSIG(status) : 0;
-    siginfo_t info;
-    enum StopReason stop;
-    if (WIFSTOPPED(status) && ((unsigned int)status >> 16) == 0 &&
-        WSTOPSIG(status) != (SIGTRAP | 0x80))
-      stop = classifyAttachStop(status,
-          ptrace(PTRACE_GETSIGINFO, pid, NULL, &info) == 0 ? &info : NULL);
-    else
-      stop = classifyAttachStop(status, NULL);
-
-    if (stop == STOP_REASON_SIGNAL_DELIVERY &&
-        stop_signal == SIGTRAP)
+    /* The one stop we want: dlopen returned into our planted breakpoint. With
+     * plain PTRACE_CONT and no ptrace options set, the only SIGTRAP that can
+     * reach us is that trap, so detecting it directly is enough. */
+    if (WIFSTOPPED(status) && WSTOPSIG(status) == SIGTRAP)
     {
       if (getRegisters(pid, &after_regs) != 0)
       {
         reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-        fprintf(stderr,
-                "Failed to get registers after dlopen\n");
+        fprintf(stderr, "Failed to get registers after dlopen\n");
         goto cleanup;
       }
 
+      /* Confirm it is *our* trap, and that dlopen returned a real handle. */
       if (getInstructionPointer(&after_regs) !=
-          expectedInstructionPointerAfterBreakpoint(trapAddress))
+              expectedInstructionPointerAfterBreakpoint(trapAddress) ||
+          getRet(&after_regs) == 0)
       {
         reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
         fprintf(stderr,
-                "SIGTRAP came from unexpected IP: 0x%lx\n",
-                getInstructionPointer(&after_regs));
-
+                "dlopen did not return a valid handle (ip=0x%lx ret=0x%lx)\n",
+                getInstructionPointer(&after_regs), getRet(&after_regs));
         goto cleanup;
       }
 
-      if (getRet(&after_regs) == 0)
-      {
-        reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-        fprintf(stderr,
-                "Remote dlopen returned NULL\n");
-        goto cleanup;
-      }
-
-      DEBUG_PRINT(
-          "Remote dlopen returned handle: 0x%lx\n",
-          getRet(&after_regs));
-
-      break;
+      DEBUG_PRINT("Remote dlopen returned handle: 0x%lx\n", getRet(&after_regs));
+      break; /* success */
     }
 
-    if (stop == STOP_REASON_EXITED)
+    /* Anything else: the remote call did not come back cleanly. */
+    if (WIFEXITED(status))
+      fprintf(stderr, "Target exited (code %d) during dlopen\n",
+              WEXITSTATUS(status));
+    else if (WIFSIGNALED(status))
+      fprintf(stderr, "Target killed by signal %d during dlopen\n",
+              WTERMSIG(status));
+    else
     {
-      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-      fprintf(stderr,
-              "Target exited while executing dlopen\n");
-      goto cleanup;
-    }
-
-    if (stop == STOP_REASON_SIGNALED)
-    {
-      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-      fprintf(stderr,
-              "Target terminated by signal\n");
-      goto cleanup;
-    }
-
-    if (stop == STOP_REASON_PTRACE_EVENT)
-    {
-      reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-      fprintf(stderr,
-              "Unexpected ptrace event while waiting for dlopen\n");
-      goto cleanup;
-    }
-
-    fprintf(stderr,
-            "Unexpected stop while waiting for dlopen "
-            "(reason=%d, signal=%d)\n",
-            stop,
-            stop_signal);
-
-    /* Diagnose crashes inside the remote call: dump the faulting RIP,
-       the fault address, and the arguments we set up so we can tell
-       whether dlopen itself faulted and on what. */
-    {
+      /* Stopped on an unexpected signal (e.g. SIGSEGV/SIGBUS = a crash inside
+       * dlopen). Dump the faulting state so we can see what faulted and where. */
       Regs crash_regs;
       siginfo_t crash_info;
+      fprintf(stderr, "Unexpected stop during dlopen (signal=%d)\n",
+              WIFSTOPPED(status) ? WSTOPSIG(status) : 0);
       if (getRegisters(pid, &crash_regs) == 0)
-        fprintf(stderr,
-                "  ip=0x%lx sp=0x%lx arg0=0x%lx arg1=0x%lx\n",
+        fprintf(stderr, "  ip=0x%lx sp=0x%lx arg0=0x%lx arg1=0x%lx\n",
                 getInstructionPointer(&crash_regs), getSp(&crash_regs),
                 getArg(&crash_regs, 0), getArg(&crash_regs, 1));
       if (ptrace(PTRACE_GETSIGINFO, pid, NULL, &crash_info) == 0)
-        fprintf(stderr,
-                "  si_code=%d fault_addr=%p\n",
+        fprintf(stderr, "  si_code=%d fault_addr=%p\n",
                 crash_info.si_code, crash_info.si_addr);
-      fprintf(stderr,
-              "  dlopen=0x%lx path_arg=0x%lx trap=0x%lx\n",
-              (unsigned long)dlopen_address,
-              (unsigned long)remotePathAddress,
+      fprintf(stderr, "  dlopen=0x%lx path_arg=0x%lx trap=0x%lx\n",
+              (unsigned long)dlopen_address, (unsigned long)remotePathAddress,
               (unsigned long)trapAddress);
     }
 
