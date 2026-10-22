@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdlib.h> /* realpath */
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdio.h>
@@ -111,7 +112,13 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
   // remoteMmap - allocate memory for the path string you pass to dlopen()
   size_t pathSize = strlen(resolvedPath) + 1;
-  size_t remoteSize = pathSize + BREAKPOINT_LEN; // room for the return trap
+  /* The return breakpoint must land on an instruction boundary (4-byte aligned
+   * on arm64; any byte on x86-64). Round the path length up so the trap -- and
+   * the address dlopen returns to -- is always a fetchable PC; an unaligned one
+   * faults with SIGBUS on arm64. */
+  size_t trapOffset = (pathSize + (INSTRUCTION_ALIGNMENT - 1)) &
+                      ~((size_t)INSTRUCTION_ALIGNMENT - 1);
+  size_t remoteSize = trapOffset + BREAKPOINT_LEN; // path + aligned return trap
 
   unsigned long remoteAddress = 0;
 
@@ -132,10 +139,11 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   ctx.remote_memory_allocated = 1;
 
   uintptr_t remotePathAddress = remoteAddress;
-  uintptr_t trapAddress = remoteAddress + pathSize;
+  uintptr_t trapAddress = remoteAddress + trapOffset;
 
   /* WRITE_PATH: write the path string to the allocated remote memory. */
-  if (writePayloadToProcess(pid, resolvedPath, pathSize, remotePathAddress) != 0)
+  if (writePayloadToProcess(pid, (const unsigned char *)resolvedPath, pathSize,
+                            remotePathAddress) != 0)
   {
     reportTestResult("WRITE_PATH", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to write shared object path to remote process\n");

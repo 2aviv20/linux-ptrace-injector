@@ -25,7 +25,10 @@ typedef struct user_regs_struct Regs;
 #define BREAKPOINT_LEN 1
 #define SYSCALL_INSN_BYTES {0x0F, 0x05} /* syscall */
 #define SYSCALL_INSN_LEN 2
-#define SYSCALL_INSN_ALIGN 1 /* x86-64 is variable-length: scan every byte */
+/* Instruction alignment of the ISA. x86-64 uses variable-length, byte-granular
+ * encoding, so 1. It governs both scanning for a syscall gadget and placing a
+ * return breakpoint: each must land on a fetchable instruction boundary. */
+#define INSTRUCTION_ALIGNMENT 1
 #define NOP_PREFIX_BYTES {0x90, 0x90}   /* landing pad prepended to shellcode */
 #define NOP_PREFIX_LEN 2
 
@@ -39,7 +42,9 @@ typedef struct user_pt_regs Regs;
 #define BREAKPOINT_LEN 4
 #define SYSCALL_INSN_BYTES {0x01, 0x00, 0x00, 0xD4} /* svc #0 == 0xD4000001 LE */
 #define SYSCALL_INSN_LEN 4
-#define SYSCALL_INSN_ALIGN 4 /* arm64 instructions are 4-byte aligned, fixed width */
+/* Instruction alignment of the ISA. arm64 instructions are fixed 4-byte words
+ * and the PC must be 4-byte aligned, so byte-granular placement would fault. */
+#define INSTRUCTION_ALIGNMENT 4
 #define NOP_PREFIX_BYTES {0x1F, 0x20, 0x03, 0xD5}   /* nop == 0xD503201F LE */
 #define NOP_PREFIX_LEN 4
 
