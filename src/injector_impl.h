@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <sys/uio.h>
 #include <sys/types.h>
-#include "arch/arch.h"
+#include "cpu_architecture.h"
 /*
  * Diagnostic output helper.
  *
@@ -81,9 +81,7 @@ int readRemoteMemory(pid_t pid, unsigned long addr, unsigned char *buffer, size_
 void logProcessInfo(pid_t pid, unsigned long address, size_t payload_size);
 void printRemoteStack(pid_t pid, unsigned long rsp, size_t num_bytes);
 int detachFromProcess(InjectorContext *ctx);
-/* Thin wrappers over the arch register I/O (arch_get_regs/arch_set_regs). */
-int getRegisters(pid_t pid, arch_regs_t *regs);
-int setRegs(pid_t pid, arch_regs_t *regs);
+/* getRegisters / setRegs are declared in cpu_architecture.h (included above). */
 enum StopReason classifyAttachStop(int status, const siginfo_t *info);
 
 #endif

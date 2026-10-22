@@ -54,7 +54,7 @@ int destroyInjectorContext(InjectorContext *ctx)
 
 int remoteMunmap(pid_t pid, unsigned long address, size_t size)
 {
-  arch_regs_t regs, original_regs;
+  Regs regs, original_regs;
   unsigned long syscall_addr;
 
   if (getRegisters(pid, &original_regs) != 0)
@@ -66,7 +66,7 @@ int remoteMunmap(pid_t pid, unsigned long address, size_t size)
   regs = original_regs;
 
   const unsigned long args[2] = {address, size};
-  arch_setup_syscall(&regs, syscall_addr, SYS_munmap, args, 2);
+  setupSyscall(&regs, syscall_addr, SYS_munmap, args, 2);
 
   if (setRegs(pid, &regs) != 0)
     return 1;
@@ -102,7 +102,7 @@ int remoteMunmap(pid_t pid, unsigned long address, size_t size)
     return 1;
   }
 
-  long result = (long)arch_get_ret(&regs);
+  long result = (long)getRet(&regs);
 
   // munmap returns 0 on success.
   if (result != 0)
@@ -141,8 +141,8 @@ int findSyscallInstruction(pid_t pid, unsigned long *syscall_addr)
   /* The syscall-entry instruction is architecture-specific (x86-64 `syscall`
    * = 0f 05; arm64 `svc #0` = 01 00 00 d4). Match whatever this build's arch
    * layer defines; it is at most 4 bytes, so one PEEKTEXT word covers it. */
-  const unsigned char insn[] = ARCH_SYSCALL_INSN_BYTES;
-  const size_t insn_len = ARCH_SYSCALL_INSN_LEN;
+  const unsigned char insn[] = SYSCALL_INSN_BYTES;
+  const size_t insn_len = SYSCALL_INSN_LEN;
 
   snprintf(maps_path, sizeof(maps_path), "/proc/%d/maps", pid);
   maps_file = fopen(maps_path, "r");
@@ -211,8 +211,8 @@ int loadPayloadFile(const char *path, unsigned char **payload,
 
   /* Prepend an architecture-appropriate NOP landing pad (two 0x90 on x86-64,
    * one 4-byte nop on arm64) without modifying the file contents. */
-  const unsigned char nop_prefix[] = ARCH_NOP_PREFIX_BYTES;
-  const size_t nop_len = ARCH_NOP_PREFIX_LEN;
+  const unsigned char nop_prefix[] = NOP_PREFIX_BYTES;
+  const size_t nop_len = NOP_PREFIX_LEN;
 
   *payload_size = (size_t)file_size;
   buffer = malloc(*payload_size + nop_len);
@@ -244,7 +244,7 @@ cleanup:
 
 int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long *address)
 {
-  arch_regs_t regs, original_regs;
+  Regs regs, original_regs;
 
   if (getRegisters(pid, &original_regs) != 0)
     return 1;
@@ -264,7 +264,7 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
       (unsigned long)-1,                   // fd = -1 (anonymous)
       0                                    // offset = 0
   };
-  arch_setup_syscall(&regs, syscall_addr, SYS_mmap, args, 6);
+  setupSyscall(&regs, syscall_addr, SYS_mmap, args, 6);
 
   if (setRegs(pid, &regs) != 0)
     return 1;
@@ -317,7 +317,7 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
   // [-4095, -1] represent failures.
   //
   // Values outside that range are not treated as errno results.
-  long result = (long)arch_get_ret(&regs);
+  long result = (long)getRet(&regs);
 
   if (result < 0 && result >= -4095)
   {
@@ -330,7 +330,7 @@ int remoteMmap(pid_t pid, unsigned long syscall_addr, size_t size, unsigned long
   }
 
   // mmap succeeded, so the result register holds the mapped address.
-  *address = arch_get_ret(&regs);
+  *address = getRet(&regs);
 
   printf("DEBUG: mmap returned 0x%lx\n", *address);
 
@@ -357,7 +357,7 @@ int processContinue(InjectorContext *ctx)
 int singleStepPayload(pid_t pid, int max_steps)
 {
   int status;
-  arch_regs_t regs;
+  Regs regs;
 
   DEBUG_PRINT("\n🔍 SINGLE-STEPPING THROUGH PAYLOAD (%d instructions max):\n", max_steps);
   DEBUG_PRINT("╔════════════════════════════════════════════════════════════════╗\n");
@@ -383,7 +383,7 @@ int singleStepPayload(pid_t pid, int max_steps)
     }
 
     DEBUG_PRINT("║ Step %3d │ IP: 0x%016lx │ RET: 0x%016lx │ SP: 0x%016lx ║\n",
-           step, arch_get_ip(&regs), arch_get_ret(&regs), arch_get_sp(&regs));
+           step, getInstructionPointer(&regs), getRet(&regs), getSp(&regs));
 
     if (WIFEXITED(status))
     {
@@ -416,7 +416,7 @@ int singleStepPayload(pid_t pid, int max_steps)
        * We can't use si_code: single-stepping a syscall also yields a SIGTRAP
        * that is not TRAP_TRACE, which would falsely look like completion.
        */
-      if (arch_hit_breakpoint(pid, &regs))
+      if (atBreakpoint(pid, &regs))
       {
         DEBUG_PRINT("║ ✓ Payload reached terminating breakpoint at step %d\n", step);
         DEBUG_PRINT("╚════════════════════════════════════════════════════════════════╝\n");
@@ -715,16 +715,4 @@ int detachFromProcess(InjectorContext *ctx)
   ctx->pending_signal = 0;
   ctx->attached = 0;
   return 0;
-}
-
-int getRegisters(pid_t pid, arch_regs_t *regs)
-{
-  /* Register access is architecture-specific (PTRACE_GETREGS on x86-64,
-   * PTRACE_GETREGSET on arm64); the arch layer picks the right mechanism. */
-  return arch_get_regs(pid, regs);
-}
-
-int setRegs(pid_t pid, arch_regs_t *regs)
-{
-  return arch_set_regs(pid, regs);
 }

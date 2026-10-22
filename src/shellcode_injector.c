@@ -16,8 +16,8 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   unsigned long address = 0;
   unsigned long syscall_addr = 0;
   size_t payload_size;
-  arch_regs_t regs;
-  arch_regs_t original_regs;
+  Regs regs;
+  Regs original_regs;
   int result = 1;
 
   g_debug = debug;
@@ -94,7 +94,7 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
    * (e.g. the read() it was blocked in) after the payload finishes, instead
    * of running off into spent payload memory and crashing. */
   original_regs = regs;
-  arch_set_ip(&regs, address + rip_offset);
+  setInstructionPointer(&regs, address + rip_offset);
 
   /*
    * The target is likely stopped inside a blocking syscall (read() from
@@ -103,7 +103,7 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
    * The arch layer cancels the restart so the payload begins exactly at
    * rip_offset (x86-64 clears orig_rax here; arm64 writes NT_ARM_SYSTEM_CALL).
    */
-  if (arch_suppress_syscall_restart(pid, &regs) != 0)
+  if (cancelSyscallRestart(pid, &regs) != 0)
   {
     reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
     fprintf(stderr, "Failed to suppress syscall restart\n");
@@ -122,7 +122,7 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
 
   if (g_debug)
   {
-    arch_regs_t verify_regs;
+    Regs verify_regs;
     if (getRegisters(pid, &verify_regs) != 0)
     {
       fprintf(stderr, "Failed to verify registers\n");
@@ -131,8 +131,8 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
 
     printf("\n⚠️  VERIFYING REGISTERS IN REMOTE PROCESS:\n");
     printf("   Expected IP: 0x%016lx (address + 0x%lx)\n", address + rip_offset, rip_offset);
-    printf("   Actual IP:   0x%016lx\n", arch_get_ip(&verify_regs));
-    if (arch_get_ip(&verify_regs) != address + rip_offset)
+    printf("   Actual IP:   0x%016lx\n", getInstructionPointer(&verify_regs));
+    if (getInstructionPointer(&verify_regs) != address + rip_offset)
     {
       printf("   ⚠️  IP offset mismatch (kernel may adjust on single-step)\n\n");
     }
@@ -141,8 +141,8 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
       printf("   ✓ IP correctly set\n\n");
     }
 
-    arch_print_registers(&verify_regs);
-    printRemoteStack(pid, arch_get_sp(&verify_regs), 256);
+    printRegisters(&verify_regs);
+    printRemoteStack(pid, getSp(&verify_regs), 256);
   }
 
   /* EXECUTE_PAYLOAD: single-step until the payload's terminating int3. */

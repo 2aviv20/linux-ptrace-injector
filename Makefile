@@ -8,21 +8,11 @@ BIN_DIR = bin
 SRC_DIR = ./src
 PAYLOAD_DIR = ./payloads
 
-# Select the architecture-specific implementation from the host CPU. This is
-# local ptrace injection, so the injector runs on the same CPU as its target;
-# the architecture built in must match the one it runs on. Add a branch here
-# alongside a new src/arch/arch_<arch>.c to support another architecture.
-ARCH := $(shell uname -m)
-ifeq ($(ARCH),x86_64)
-ARCH_SRC = $(SRC_DIR)/arch/arch_x86_64.c
-else ifeq ($(ARCH),aarch64)
-ARCH_SRC = $(SRC_DIR)/arch/arch_aarch64.c
-else
-$(error Unsupported architecture '$(ARCH)': build on x86_64 or aarch64)
-endif
-ARCH_HDRS = $(SRC_DIR)/arch/arch.h \
-            $(SRC_DIR)/arch/x86_64.h \
-            $(SRC_DIR)/arch/aarch64.h
+# Per-CPU code lives in src/cpu_architecture.c, which selects x86-64 or arm64 internally
+# with #if. This is local ptrace injection, so the injector runs on the same
+# CPU it was built on; the compiler keeps only the matching branch.
+ARCH_SRC = $(SRC_DIR)/cpu_architecture.c
+ARCH_HDRS = $(SRC_DIR)/cpu_architecture.h
 
 TARGETS = $(BIN_DIR)/injector \
           $(BIN_DIR)/payload.bin \
