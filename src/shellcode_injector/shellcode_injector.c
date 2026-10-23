@@ -23,51 +23,25 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   g_debug = debug;
 
   /* LOAD_PAYLOAD */
-  if (loadPayloadFile(path, &ctx.payload, &payload_size) != 0)
-  {
-    reportTestResult("LOAD_PAYLOAD", TEST_RESULT_FAIL);
-    goto cleanup;
-  }
-  reportTestResult("LOAD_PAYLOAD", TEST_RESULT_PASS);
+  STEP("LOAD_PAYLOAD", loadPayloadFile(path, &ctx.payload, &payload_size),
+       "Failed to load payload file");
   printf("payload loaded from %s, size: %zu bytes\n", path, payload_size);
 
   /* ATTACH */
-  if (attachToProcess(&ctx, pid) != 0)
-  {
-    reportTestResult("ATTACH", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to attach to process\n");
-    goto cleanup;
-  }
-  reportTestResult("ATTACH", TEST_RESULT_PASS);
+  STEP("ATTACH", attachToProcess(&ctx, pid), "Failed to attach to process");
   printf("Attached to process %d\n", pid);
 
   /* GET_REGISTERS */
-  if (getRegisters(pid, &regs) != 0)
-  {
-    reportTestResult("GET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to get registers\n");
-    goto cleanup;
-  }
-  reportTestResult("GET_REGISTERS", TEST_RESULT_PASS);
+  STEP("GET_REGISTERS", getRegisters(pid, &regs), "Failed to get registers");
   DEBUG_PRINT("Retrieved registers\n");
 
   /* FIND_SYSCALL: locate a `syscall` gadget in the target, reused for mmap. */
-  if (findSyscallInstruction(pid, &syscall_addr) != 0)
-  {
-    reportTestResult("FIND_SYSCALL", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to find a syscall instruction in the target\n");
-    goto cleanup;
-  }
-  reportTestResult("FIND_SYSCALL", TEST_RESULT_PASS);
+  STEP("FIND_SYSCALL", findSyscallInstruction(pid, &syscall_addr),
+       "Failed to find a syscall instruction in the target");
 
   /* REMOTE_MMAP */
-  if (remoteMmap(pid, syscall_addr, payload_size, &address) != 0)
-  {
-    reportTestResult("REMOTE_MMAP", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to allocate memory in remote process\n");
-    goto cleanup;
-  }
-  reportTestResult("REMOTE_MMAP", TEST_RESULT_PASS);
+  STEP("REMOTE_MMAP", remoteMmap(pid, syscall_addr, payload_size, &address),
+       "Failed to allocate memory in remote process");
 
   ctx.remote_memory_address = address;
   ctx.remote_memory_size = payload_size;
@@ -78,13 +52,8 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
     logProcessInfo(pid, address, payload_size);
 
   /* WRITE_PAYLOAD */
-  if (writePayloadToProcess(pid, ctx.payload, payload_size, address) != 0)
-  {
-    reportTestResult("WRITE_PAYLOAD", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to write payload\n");
-    goto cleanup;
-  }
-  reportTestResult("WRITE_PAYLOAD", TEST_RESULT_PASS);
+  STEP("WRITE_PAYLOAD", writePayloadToProcess(pid, ctx.payload, payload_size, address),
+       "Failed to write payload");
   printf("Payload written to process memory\n");
 
   if (g_debug)
@@ -103,21 +72,11 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
    * The arch layer cancels the restart so the payload begins exactly at
    * rip_offset (x86-64 clears orig_rax here; arm64 writes NT_ARM_SYSTEM_CALL).
    */
-  if (cancelSyscallRestart(pid, &regs) != 0)
-  {
-    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to suppress syscall restart\n");
-    goto cleanup;
-  }
+  STEP_FAIL("SET_REGISTERS", cancelSyscallRestart(pid, &regs),
+            "Failed to suppress syscall restart");
 
   /* SET_REGISTERS */
-  if (setRegs(pid, &regs) != 0)
-  {
-    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to set registers\n");
-    goto cleanup;
-  }
-  reportTestResult("SET_REGISTERS", TEST_RESULT_PASS);
+  STEP("SET_REGISTERS", setRegs(pid, &regs), "Failed to set registers");
   printf("Set instruction pointer to payload address + 0x%lx\n", rip_offset);
 
   if (g_debug)
@@ -146,23 +105,13 @@ int shellCodeInjector(pid_t pid, const char *path, long rip_offset, int debug)
   }
 
   /* EXECUTE_PAYLOAD: single-step until the payload's terminating int3. */
-  if (singleStepPayload(pid, payload_size) != 0)
-  {
-    reportTestResult("EXECUTE_PAYLOAD", TEST_RESULT_FAIL);
-    fprintf(stderr, "Payload execution failed or completed\n");
-    goto cleanup;
-  }
-  reportTestResult("EXECUTE_PAYLOAD", TEST_RESULT_PASS);
+  STEP("EXECUTE_PAYLOAD", singleStepPayload(pid, payload_size),
+       "Payload execution failed or completed");
 
   /* RESTORE_REGISTERS: put the target back the way we found it so it continues
    * normally after we detach (no core dump). */
-  if (setRegs(pid, &original_regs) != 0)
-  {
-    reportTestResult("RESTORE_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to restore original registers\n");
-    goto cleanup;
-  }
-  reportTestResult("RESTORE_REGISTERS", TEST_RESULT_PASS);
+  STEP("RESTORE_REGISTERS", setRegs(pid, &original_regs),
+       "Failed to restore original registers");
 
   printf("Injection complete for PID %d\n", pid);
   result = 0;

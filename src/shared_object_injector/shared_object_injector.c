@@ -44,35 +44,17 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   DEBUG_PRINT("Resolved shared object path: %s\n", resolvedPath);
 
   /* ATTACH */
-  if (attachToProcess(&ctx, pid) != 0)
-  {
-    reportTestResult("ATTACH", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to attach to process\n");
-    goto cleanup;
-  }
-  reportTestResult("ATTACH", TEST_RESULT_PASS);
+  STEP("ATTACH", attachToProcess(&ctx, pid), "Failed to attach to process");
 
   /* GET_REGISTERS */
-  if (getRegisters(pid, &original_regs) != 0)
-  {
-    reportTestResult("GET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to get registers\n");
-    goto cleanup;
-  }
-  reportTestResult("GET_REGISTERS", TEST_RESULT_PASS);
+  STEP("GET_REGISTERS", getRegisters(pid, &original_regs), "Failed to get registers");
   regs = original_regs;
   DEBUG_PRINT("Retrieved registers\n");
 
   /* RESOLVE_DLOPEN: read /proc/<pid>/maps for the remote libc base and add the
    * local dlopen offset. */
   uintptr_t dlopen_address = resolveRemoteDlopen(ctx.pid);
-  if (dlopen_address == 0)
-  {
-    reportTestResult("RESOLVE_DLOPEN", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to resolve remote dlopen\n");
-    goto cleanup;
-  }
-  reportTestResult("RESOLVE_DLOPEN", TEST_RESULT_PASS);
+  STEP("RESOLVE_DLOPEN", (dlopen_address == 0), "Failed to resolve remote dlopen");
 
   // remoteMmap - allocate memory for the path string you pass to dlopen()
   size_t pathSize = strlen(resolvedPath) + 1;
@@ -88,14 +70,10 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   /* REMOTE_MMAP: locate a syscall gadget (no separate stage in this mode), then
    * map remote memory through it. */
   unsigned long syscall_addr = 0;
-  if (findSyscallInstruction(pid, &syscall_addr) != 0 ||
-      remoteMmap(pid, syscall_addr, remoteSize, &remoteAddress) != 0)
-  {
-    reportTestResult("REMOTE_MMAP", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to allocate remote memory\n");
-    goto cleanup;
-  }
-  reportTestResult("REMOTE_MMAP", TEST_RESULT_PASS);
+  STEP("REMOTE_MMAP",
+       (findSyscallInstruction(pid, &syscall_addr) != 0 ||
+        remoteMmap(pid, syscall_addr, remoteSize, &remoteAddress) != 0),
+       "Failed to allocate remote memory");
 
   ctx.remote_memory_address = remoteAddress;
   ctx.remote_memory_size = remoteSize;
@@ -105,43 +83,27 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   uintptr_t trapAddress = remoteAddress + trapOffset;
 
   /* WRITE_PATH: write the path string to the allocated remote memory. */
-  if (writePayloadToProcess(pid, (const unsigned char *)resolvedPath, pathSize,
-                            remotePathAddress) != 0)
-  {
-    reportTestResult("WRITE_PATH", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to write shared object path to remote process\n");
-    goto cleanup;
-  }
-  reportTestResult("WRITE_PATH", TEST_RESULT_PASS);
+  STEP("WRITE_PATH",
+       writePayloadToProcess(pid, (const unsigned char *)resolvedPath, pathSize,
+                             remotePathAddress),
+       "Failed to write shared object path to remote process");
 
   /* WRITE_TRAP: write the software-breakpoint return trap just past the path
    * string. The opcode and its width are architecture-specific (x86-64 int3,
    * arm64 brk), supplied by the arch layer. */
   unsigned char trap_insn[] = BREAKPOINT_BYTES;
-  if (writePayloadToProcess(
-          pid,
-          trap_insn,
-          sizeof(trap_insn),
-          trapAddress) != 0)
-  {
-    reportTestResult("WRITE_TRAP", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to write return trap\n");
-    goto cleanup;
-  }
-  reportTestResult("WRITE_TRAP", TEST_RESULT_PASS);
+  STEP("WRITE_TRAP",
+       writePayloadToProcess(pid, trap_insn, sizeof(trap_insn), trapAddress),
+       "Failed to write return trap");
 
   /* PREPARE_REMOTE_CALL: build the call frame for dlopen(path, RTLD_NOW) so it
    * traps back to us on return. The arch layer handles stack alignment and the
    * return-address convention (pushed on x86-64, link register on arm64) and
    * places the arguments and entry point in `regs`. */
   const unsigned long call_args[2] = {remotePathAddress, (unsigned long)RTLD_NOW};
-  if (setupRemoteCall(pid, &regs, dlopen_address, trapAddress, call_args, 2) != 0)
-  {
-    reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to set up remote dlopen call frame\n");
-    goto cleanup;
-  }
-  reportTestResult("PREPARE_REMOTE_CALL", TEST_RESULT_PASS);
+  STEP("PREPARE_REMOTE_CALL",
+       setupRemoteCall(pid, &regs, dlopen_address, trapAddress, call_args, 2),
+       "Failed to set up remote dlopen call frame");
 
   /*
    * The target was likely stopped inside a blocking syscall; left as-is the
@@ -149,21 +111,11 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
    * set to dlopen. Cancel the restart via the arch layer (x86-64 clears
    * orig_rax; arm64 writes NT_ARM_SYSTEM_CALL).
    */
-  if (cancelSyscallRestart(pid, &regs) != 0)
-  {
-    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to suppress syscall restart\n");
-    goto cleanup;
-  }
+  STEP_FAIL("SET_REGISTERS", cancelSyscallRestart(pid, &regs),
+            "Failed to suppress syscall restart");
 
   /* SET_REGISTERS */
-  if (setRegs(pid, &regs) != 0)
-  {
-    reportTestResult("SET_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to set registers\n");
-    goto cleanup;
-  }
-  reportTestResult("SET_REGISTERS", TEST_RESULT_PASS);
+  STEP("SET_REGISTERS", setRegs(pid, &regs), "Failed to set registers");
 
   DEBUG_PRINT("Set instruction pointer to dlopen: 0x%lx\n", (unsigned long)dlopen_address);
   DEBUG_PRINT("Remote path: 0x%lx\n", (unsigned long)remotePathAddress);
@@ -172,12 +124,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   /* REMOTE_DLOPEN: run the call and wait for it to trap back. Reported PASS
    * only after an expected SIGTRAP stop at trapAddress+1 with a non-zero
    * handle in RAX; every failure path below reports FAIL exactly once. */
-  if (processContinue(&ctx) != 0)
-  {
-    reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to continue process\n");
-    goto cleanup;
-  }
+  STEP_FAIL("REMOTE_DLOPEN", processContinue(&ctx), "Failed to continue process");
 
   int status = 0;
 
@@ -258,13 +205,7 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
   DEBUG_PRINT("dlopen handle: 0x%lx\n", getRet(&after_regs));
 
   /* RESTORE_REGISTERS */
-  if (setRegs(pid, &original_regs) != 0)
-  {
-    reportTestResult("RESTORE_REGISTERS", TEST_RESULT_FAIL);
-    fprintf(stderr, "Failed to restore registers\n");
-    goto cleanup;
-  }
-  reportTestResult("RESTORE_REGISTERS", TEST_RESULT_PASS);
+  STEP("RESTORE_REGISTERS", setRegs(pid, &original_regs), "Failed to restore registers");
 
   result = 0;
 cleanup:
