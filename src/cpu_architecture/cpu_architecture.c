@@ -20,7 +20,6 @@ void setupSyscall_x64(Regs *regs, unsigned long insnAddr, long nr,
 int setupRemoteCall_x64(pid_t pid, Regs *regs, unsigned long func,
                         unsigned long returnAddr, const unsigned long *args,
                         int nargs);
-int atBreakpoint_x64(pid_t pid, const Regs *regs);
 void printRegisters_x64(const Regs *regs);
 #elif defined(__aarch64__)
 int getRegisters_arm64(pid_t pid, Regs *regs);
@@ -31,7 +30,6 @@ void setupSyscall_arm64(Regs *regs, unsigned long insnAddr, long nr,
 int setupRemoteCall_arm64(pid_t pid, Regs *regs, unsigned long func,
                           unsigned long returnAddr, const unsigned long *args,
                           int nargs);
-int atBreakpoint_arm64(pid_t pid, const Regs *regs);
 void printRegisters_arm64(const Regs *regs);
 #endif
 
@@ -80,15 +78,6 @@ int setupRemoteCall(pid_t pid, Regs *regs, unsigned long func,
   return setupRemoteCall_x64(pid, regs, func, returnAddr, args, nargs);
 #elif defined(__aarch64__)
   return setupRemoteCall_arm64(pid, regs, func, returnAddr, args, nargs);
-#endif
-}
-
-int atBreakpoint(pid_t pid, const Regs *regs)
-{
-#if defined(__x86_64__)
-  return atBreakpoint_x64(pid, regs);
-#elif defined(__aarch64__)
-  return atBreakpoint_arm64(pid, regs);
 #endif
 }
 

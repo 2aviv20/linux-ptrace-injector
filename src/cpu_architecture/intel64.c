@@ -74,18 +74,6 @@ int setupRemoteCall_x64(pid_t pid, Regs *regs, unsigned long func,
   return 0;
 }
 
-int atBreakpoint_x64(pid_t pid, const Regs *regs)
-{
-  /* int3 advances RIP past its single 0xCC byte, so the byte at RIP-1 is it.
-   * (si_code is unreliable: single-stepping a `syscall` also yields a SIGTRAP
-   * that is not TRAP_TRACE.) */
-  errno = 0;
-  long word = ptrace(PTRACE_PEEKTEXT, pid, (void *)(regs->rip - 1), NULL);
-  if (word == -1 && errno != 0)
-    return 0;
-  return (unsigned char)word == 0xCC;
-}
-
 void printRegisters_x64(const Regs *regs)
 {
   printf("║ RAX: 0x%016llx  │  RBX: 0x%016llx ║\n", regs->rax, regs->rbx);

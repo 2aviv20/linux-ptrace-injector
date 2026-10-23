@@ -151,9 +151,6 @@ int setupRemoteCall(pid_t pid, Regs *regs, unsigned long func,
                     unsigned long returnAddr, const unsigned long *args,
                     int nargs);
 
-/* Non-zero if the tracee is stopped at our software breakpoint. */
-int atBreakpoint(pid_t pid, const Regs *regs);
-
 /* Human-readable register dump (debug output). */
 void printRegisters(const Regs *regs);
 

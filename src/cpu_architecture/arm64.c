@@ -81,16 +81,6 @@ int setupRemoteCall_arm64(pid_t pid, Regs *regs, unsigned long func,
   return 0;
 }
 
-int atBreakpoint_arm64(pid_t pid, const Regs *regs)
-{
-  /* brk leaves PC pointing at the instruction; compare the 4-byte opcode. */
-  errno = 0;
-  long word = ptrace(PTRACE_PEEKTEXT, pid, (void *)(unsigned long)regs->pc, NULL);
-  if (word == -1 && errno != 0)
-    return 0;
-  return (unsigned int)word == 0xD4200000u;
-}
-
 void printRegisters_arm64(const Regs *regs)
 {
   for (int i = 0; i < 30; i += 2)
