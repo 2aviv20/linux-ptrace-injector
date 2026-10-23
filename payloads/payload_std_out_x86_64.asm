@@ -1,3 +1,10 @@
+; payload_std_out_x86_64.asm — opens ./bin/flag.txt and copies it to stdout.
+;
+; The payload carries no int3 of its own: it ends with `ret`, and the injector
+; pushes the address of a trap it planted in the target as the return address
+; (via setupRemoteCall), so this `ret` lands on that trap and hands control
+; back -- the same return-into-trap mechanism the shared-object (dlopen) path uses.
+
 BITS 64
 DEFAULT REL
 ORG 0
@@ -51,12 +58,10 @@ _start:
     mov     rdi, r12
     syscall
 
-    xor     edi, edi
-    int3
+    ret                     ; return into the injector's planted trap (success)
 
 .exit_failure:
-    mov     edi, 1
-    int3
+    ret                     ; return into the injector's planted trap (failure)
 
 flag_path:
     db "./bin/flag.txt", 0

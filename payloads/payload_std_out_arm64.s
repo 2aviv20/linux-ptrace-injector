@@ -1,9 +1,11 @@
 // payload_std_out_arm64.s — AArch64 port of payload_std_out_x86_64.asm
 //
 // Opens ./bin/flag.txt, reads it in a loop and writes the contents to stdout,
-// then closes the file and hands control back to the injector with `brk #0`
-// (the arm64 equivalent of the x86-64 payload's terminating int3; the injector's
-// atBreakpoint() detects exactly this and restores the target's registers).
+// then closes the file and returns to the caller with `ret` (branch to x30).
+// The payload carries no breakpoint of its own: the injector plants a trap in
+// the target and loads x30 with its address (via setupRemoteCall), so this
+// `ret` lands on that trap and hands control back -- the same return-into-trap
+// mechanism the shared-object (dlopen) path uses.
 //
 // Position-independent (ORG 0 equivalent): the path is reached PC-relative via
 // adr, and no absolute relocations are used, so the raw .text bytes run at
@@ -60,10 +62,10 @@ done:
     mov     x0, x19
     mov     x8, #57             // close
     svc     #0
-    brk     #0                  // hand control back to the injector (success)
+    ret                         // return into the injector's planted trap (success)
 
 exit_failure:
-    brk     #0                  // hand control back to the injector (failure)
+    ret                         // return into the injector's planted trap (failure)
 
 flag_path:
     .asciz  "./bin/flag.txt"

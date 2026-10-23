@@ -49,6 +49,8 @@ SHELLCODE_STAGES = [
     ("FIND_SYSCALL", "Syscall"),
     ("REMOTE_MMAP", "mmap"),
     ("WRITE_PAYLOAD", "Write"),
+    ("WRITE_TRAP", "Trap"),
+    ("PREPARE_REMOTE_CALL", "Call"),
     ("SET_REGISTERS", "SetRegs"),
     ("EXECUTE_PAYLOAD", "Execute"),
     ("RESTORE_REGISTERS", "Restore"),

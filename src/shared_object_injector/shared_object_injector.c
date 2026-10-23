@@ -153,14 +153,10 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
       }
 
       /* Confirm it is *our* trap, and that dlopen returned a real handle. */
-      if (getInstructionPointer(&after_regs) !=
-              expectedInstructionPointerAfterBreakpoint(trapAddress) ||
-          getRet(&after_regs) == 0)
+      if (getInstructionPointer(&after_regs) != expectedInstructionPointerAfterBreakpoint(trapAddress) || getRet(&after_regs) == 0)
       {
         reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
-        fprintf(stderr,
-                "dlopen did not return a valid handle (ip=0x%lx ret=0x%lx)\n",
-                getInstructionPointer(&after_regs), getRet(&after_regs));
+        fprintf(stderr, "dlopen did not return a valid handle (ip=0x%lx ret=0x%lx)\n", getInstructionPointer(&after_regs), getRet(&after_regs));
         goto cleanup;
       }
 
@@ -170,29 +166,21 @@ int sharedObjectInjector(pid_t pid, const char *path, int debug)
 
     /* Anything else: the remote call did not come back cleanly. */
     if (WIFEXITED(status))
-      fprintf(stderr, "Target exited (code %d) during dlopen\n",
-              WEXITSTATUS(status));
+      fprintf(stderr, "Target exited (code %d) during dlopen\n", WEXITSTATUS(status));
     else if (WIFSIGNALED(status))
-      fprintf(stderr, "Target killed by signal %d during dlopen\n",
-              WTERMSIG(status));
+      fprintf(stderr, "Target killed by signal %d during dlopen\n", WTERMSIG(status));
     else
     {
       /* Stopped on an unexpected signal (e.g. SIGSEGV/SIGBUS = a crash inside
        * dlopen). Dump the faulting state so we can see what faulted and where. */
       Regs crash_regs;
       siginfo_t crash_info;
-      fprintf(stderr, "Unexpected stop during dlopen (signal=%d)\n",
-              WIFSTOPPED(status) ? WSTOPSIG(status) : 0);
+      fprintf(stderr, "Unexpected stop during dlopen (signal=%d)\n", WIFSTOPPED(status) ? WSTOPSIG(status) : 0);
       if (getRegisters(pid, &crash_regs) == 0)
-        fprintf(stderr, "  ip=0x%lx sp=0x%lx arg0=0x%lx arg1=0x%lx\n",
-                getInstructionPointer(&crash_regs), getSp(&crash_regs),
-                getArg(&crash_regs, 0), getArg(&crash_regs, 1));
+        fprintf(stderr, "  ip=0x%lx sp=0x%lx arg0=0x%lx arg1=0x%lx\n", getInstructionPointer(&crash_regs), getSp(&crash_regs), getArg(&crash_regs, 0), getArg(&crash_regs, 1));
       if (ptrace(PTRACE_GETSIGINFO, pid, NULL, &crash_info) == 0)
-        fprintf(stderr, "  si_code=%d fault_addr=%p\n",
-                crash_info.si_code, crash_info.si_addr);
-      fprintf(stderr, "  dlopen=0x%lx path_arg=0x%lx trap=0x%lx\n",
-              (unsigned long)dlopen_address, (unsigned long)remotePathAddress,
-              (unsigned long)trapAddress);
+        fprintf(stderr, "  si_code=%d fault_addr=%p\n", crash_info.si_code, crash_info.si_addr);
+      fprintf(stderr, "  dlopen=0x%lx path_arg=0x%lx trap=0x%lx\n", (unsigned long)dlopen_address, (unsigned long)remotePathAddress, (unsigned long)trapAddress);
     }
 
     reportTestResult("REMOTE_DLOPEN", TEST_RESULT_FAIL);
