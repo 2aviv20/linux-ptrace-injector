@@ -36,13 +36,9 @@ For another terminal, run `docker exec -it injector-arm64-dev bash` again.
 Stop the container with `docker stop injector-arm64-dev`; resume it with
 `docker start injector-arm64-dev`.
 
-## Architecture port still required
+## Architecture status
 
-The current injector and NASM payload are x86-64-specific. This environment
-provides ARM64 tools but does not port that code. `make` will fail on the current
-register code until ARM64 support is implemented. NASM is included for existing
-assets; it does not assemble ARM64 instructions. Use the ARM64 GNU assembler or
-GCC for new ARM64 assembly.
+The project now includes AArch64 sources. The [port report](arm64_port_writeup.md) records on-device results and outstanding limitations.
 
 Check the environment with:
 

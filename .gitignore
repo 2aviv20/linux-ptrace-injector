@@ -1,0 +1,7 @@
+/bin/
+__pycache__/
+*.py[cod]
+*.o
+*.so
+core
+core.*
