@@ -22,3 +22,7 @@ From the repository root, `make all` builds the project and `make test-build` bu
 ## Reference
 
 The original project cites Akamai's [guide to Linux process injection](https://www.akamai.com/blog/security-research/the-definitive-guide-to-linux-process-injection).
+
+## Migration build check
+
+On x86-64 Ubuntu 22.04 under WSL, the default build and the controlled-target build both completed. The latter produced dynamic and static targets for glibc and musl. GCC reported warnings in the sample library and two target programs. ARM64 builds and runtime integration tests were outside this check.
