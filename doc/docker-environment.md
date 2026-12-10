@@ -38,7 +38,7 @@ Stop the container with `docker stop injector-arm64-dev`; resume it with
 
 ## Architecture status
 
-The project now includes AArch64 sources. The [port report](arm64_port_writeup.md) records on-device results and outstanding limitations.
+The project now includes AArch64 sources. The [port report](../research/03-porting-to-aarch64.md) records on-device results and outstanding limitations.
 
 Check the environment with:
 

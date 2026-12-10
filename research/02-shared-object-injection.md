@@ -308,7 +308,7 @@ These entries describe **expected outcomes**, based on the current design and th
 
 Supporting additional runtime environments would require resolving symbols from the target's own executable and library mappings rather than relying on compatible local symbol offsets.
 
-See [glibc and musl Compatibility Notes](../doc/test_glibc_musl_writeup.md) for the original investigation.
+See [glibc and musl Compatibility Notes](../doc/libc-compatibility.md) for the original investigation.
 
 ### Other Limitations
 
@@ -344,8 +344,8 @@ The project strengthened my understanding of Linux execution internals, dynamic 
 
 - [Shared Object Injector implementation](../src/shared_object_injector/shared_object_injector.c)
 - [Remote Symbol Resolution implementation](../src/remote_symbols/remote_symbols.c)
-- [Original implementation notes](../doc/README-shared-object.md)
-- [glibc and musl Compatibility Notes](../doc/test_glibc_musl_writeup.md)
+- [Original implementation notes](../doc/shared-object-usage.md)
+- [glibc and musl Compatibility Notes](../doc/libc-compatibility.md)
 - [Linux ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)
 - [Linux dlopen(3)](https://man7.org/linux/man-pages/man3/dlopen.3.html)
 

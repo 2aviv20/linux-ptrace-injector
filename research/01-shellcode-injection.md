@@ -179,7 +179,7 @@ The port additionally exposed an unresolved instruction-cache coherency issue. W
 
 The port therefore remains experimental, with additional validation required.
 
-These findings are covered in the dedicated [AArch64 Porting Research](03-porting-to-aarch64.md), with historical development details in the [original port notes](../doc/arm64_port_writeup.md).
+These findings are covered in the dedicated [AArch64 Porting Research](03-porting-to-aarch64.md), with historical development details in the [original port notes](03-porting-to-aarch64.md).
 
 ## 9. Testing and Limitations
 
@@ -209,9 +209,9 @@ The project gave me practical experience with Linux internals, CPU-level debuggi
 
 - [Source code — Shellcode Injector](../src/shellcode_injector/shellcode_injector.c)
 - [Source code — Injector Core](../src/injector_impl/injector_impl.c)
-- [Implementation notes](../doc/README-shellcode.md)
+- [Implementation notes](../doc/shellcode-usage.md)
 - [AArch64 Porting Research](03-porting-to-aarch64.md)
-- [Original AArch64 Porting Notes](../doc/arm64_port_writeup.md)
+- [Original AArch64 Porting Notes](03-porting-to-aarch64.md)
 - [Linux ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)
 
 *This research was conducted for educational purposes and authorized systems-security experimentation.*
