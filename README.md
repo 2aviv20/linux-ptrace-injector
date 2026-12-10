@@ -1,266 +1,242 @@
 # Linux Ptrace Injector
 
-**Linux Process Injection Research — C · Linux Internals · ptrace · x86-64 · AArch64**
+**Linux process injection research in C — `ptrace` · x86-64 · AArch64 (experimental)**
 
-A research-oriented process injection tool written in C, exploring how to execute code inside an existing Linux process using the `ptrace` interface.
+![Linux Ptrace Injection workflow](images/Neon%20Linux%20Ptrace%20Injection%20Workflow.png)
 
-The project implements two injection techniques:
+A research project exploring how to execute code inside an **already-running Linux process** without modifying its executable on disk.
 
-- **Shellcode Injection** — Execute raw machine code inside a running process.
-- **Shared Object Injection** — Load a shared library (`.so`) by invoking `dlopen()` inside the target process.
+I implemented two injection paths:
 
-The main research focus is understanding process execution, virtual memory, CPU registers, system calls, calling conventions, and execution-state restoration.
+- **Raw shellcode:** allocate memory in the target, write machine code, and execute it in a traced thread.
+- **Shared object (`.so`):** construct a remote call to `dlopen()` so the target loads a library itself.
 
-Originally developed for Linux x86-64, the project was later extended with experimental AArch64 support.
+The main challenge is not writing bytes to another process. It is controlling execution: preserving register state, invoking remote syscalls, respecting CPU calling conventions, detecting completion, and recovering from failures.
 
----
+> **Status:** x86-64 implementation with controlled test targets; AArch64 port is experimental. This is a research prototype, not a production-ready or universally safe injector.
 
 ## Technical Research
 
-Two technical writeups document the implementation, engineering challenges, and findings.
+The research writeups focus on implementation decisions, failures encountered, architecture-specific behavior, and remaining limitations.
 
-### 1. [Executing Shellcode in a Running Linux Process](research/01-shellcode-injection.md)
-
-Explores how to redirect execution inside an existing Linux process.
-
-**Research topics:**
-- Process attachment and signal handling using `ptrace`
-- Finding executable syscall instructions without relying on libc symbols
-- Allocating and writing remote executable memory
-- Manipulating CPU registers and handling interrupted syscalls
-- Synchronizing execution using software breakpoints
-- Restoring execution state after payload completion
-
-### 2. [Calling dlopen in a Remote Linux Process](research/02-shared-object-injection.md)
-
-Explores remote function invocation and dynamic library loading.
-
-**Research topics:**
-- Resolving remote symbols under ASLR
-- Understanding ELF memory mappings and libc offsets
-- Constructing architecture-specific remote function calls
-- Stack alignment and CPU calling conventions
-- Executing `dlopen()` in the target process
-- Detecting function return using breakpoint-based synchronization
-
----
-
-## Features
-
-| Capability | Description |
+| Writeup | Focus |
 |---|---|
-| Shellcode Injection | Execute raw machine code in a running process |
-| Shared Object Injection | Load shared libraries through a remote `dlopen()` call |
-| Remote Memory Management | Execute remote `mmap()` / `munmap()` operations |
-| Memory Writing | Write data into another process using `process_vm_writev()` |
-| Register Manipulation | Read, modify, and restore CPU registers |
-| Execution Synchronization | Detect completion using software breakpoints |
-| Architecture Abstraction | Architecture-specific implementations for x86-64 and AArch64 |
-| Integration Tests | Controlled target programs for testing different process configurations |
+| **[01 — Injecting and Executing Shellcode](research/01-shellcode-injection.md)** | Remote syscalls, memory writes, interrupted syscall handling, CPU registers, and breakpoint-based synchronization |
+| **[02 — Calling `dlopen()` in a Remote Process](research/02-shared-object-injection.md)** | ASLR, libc symbol offsets, remote function calls, ABI compliance, and synthetic return addresses |
+| **[03 — Porting from x86-64 to AArch64](research/03-porting-to-aarch64.md)** | Debugging misaligned instructions and breakpoints, cross-architecture payloads, and instruction-cache coherency |
+
+### Selected engineering challenges
+
+**Finding a syscall instruction in the target.** The injector scans executable mappings from `/proc/<pid>/maps` and reads candidate instructions with `PTRACE_PEEKTEXT`. This provides an entry point for invoking remote `mmap()` without resolving a remote libc allocation function.
+
+**Redirecting a thread stopped in a syscall.** A blocked system call may be restarted when tracing resumes. The injector adjusts architecture-specific syscall state before redirecting execution.
+
+**Building a remote call frame.** The shellcode and `dlopen()` paths prepare argument registers, an ABI-compatible stack, and a return destination. On x86-64 the return address is written onto the stack; on AArch64 the link register is used.
+
+**Knowing when execution finished.** Instead of single-stepping through an entire payload, the injector resumes it with `PTRACE_CONT`. An independently planted software breakpoint receives control when the payload or `dlopen()` returns; the tracer checks the resulting instruction pointer.
+
+**Porting to AArch64.** The port revealed invalid unaligned `svc` matches and a misaligned `dlopen()` return breakpoint. Instruction-cache coherency for remotely written executable code remains an open issue.
 
 ## Architecture
 
 ```text
-                  Linux Ptrace Injector
-                           |
-                    CLI / Arguments
-                           |
-               +-----------+-----------+
-               |                       |
-        Shellcode Injector      Shared Object Injector
-               |                       |
-               |                Remote Symbol Resolver
-               |                       |
-               +-----------+-----------+
-                           |
-                     Injector Core
-                  ptrace / mmap / I/O
-                           |
-                    Architecture Layer
-                     /           \
-                  x86-64        AArch64
-                           |
-                      Linux Kernel
-                           |
-                      Target Process
+                         CLI / input parsing
+                                 |
+                    +------------+------------+
+                    |                         |
+             Shellcode injector       Shared-object injector
+                    |                         |
+                    |                  Remote dlopen resolver
+                    |                         |
+                    +------------+------------+
+                                 |
+                            Injector core
+                  ptrace · remote mmap/munmap
+                     process_vm_writev
+                                 |
+                       CPU architecture layer
+                        x86-64  |  AArch64
+                                 |
+                     Traced Linux target process
 ```
 
-### Execution flow
-
-Both injection techniques share the same underlying approach:
+Both injection modes follow the same general workflow:
 
 ```text
-Attach to Target
-       |
-       v
-Save CPU Registers
-       |
-       v
-Find Syscall Instruction
-       |
-       v
-Remote Memory Allocation
-       |
-       v
-Write Payload / Library Path
-       |
-       v
-Prepare Remote Execution
-       |
-       v
-Resume Target
-       |
-       v
-Detect Return Breakpoint
-       |
-       v
-Restore Registers
-       |
-       v
-Cleanup and Detach
+Attach and stop target thread
+           |
+Save registers and locate a syscall instruction
+           |
+Allocate memory in target using remote mmap
+           |
+Write payload or .so pathname + return breakpoint
+           |
+Prepare remote call; handle syscall-restart state
+           |
+Resume with PTRACE_CONT
+           |
+Wait for SIGTRAP and verify the return breakpoint
+           |
+Attempt register restoration, munmap, and detach
 ```
 
-Execution-state restoration is best-effort. Unexpected failures, signals, or payload behavior may leave the target in an inconsistent state.
+The shared-object mode additionally resolves the remote `dlopen()` address using the local symbol's offset within its containing library and a corresponding target mapping. This requires compatible library layouts.
 
-## Project Structure
+## Features
 
-```text
-src/
-├── main.c
-├── cpu_architecture/
-├── injector_impl/
-├── shellcode_injector/
-├── shared_object_injector/
-├── remote_symbols/
-├── input_from_user/
-└── test_output/
+| Capability | Implementation |
+|---|---|
+| Shellcode execution | Raw architecture-compatible payload in remote executable memory |
+| Shared-object loading | Remote `dlopen(path, RTLD_NOW)` |
+| Process control | `PTRACE_SEIZE`, `PTRACE_INTERRUPT`, register reads/writes |
+| Remote memory | `mmap`/`munmap` through target syscalls; `process_vm_writev` |
+| Completion detection | `int3` on x86-64; `brk` on AArch64 |
+| CPU abstraction | Separate x86-64 and AArch64 register/ABI implementations |
+| Tests | Controlled targets for threads, fork, signals, libc variants, and expected failures |
 
-payloads/       Example assembly payloads and shared library
-tests/          Integration tests and controlled target programs
-doc/            Implementation and architecture research notes
-```
-
-## Build
+## Build and Usage
 
 ### Requirements
 
-- Linux
+- Linux on x86-64, or an AArch64 Linux environment for the experimental port
 - GCC and GNU Make
-- NASM for x86-64 example payloads
-- GNU assembler and `objcopy` for AArch64 payloads
-- Python 3 for integration tests
-- Appropriate `ptrace` permissions
+- NASM for the x86-64 sample shellcode
+- GNU assembler and `objcopy` for the AArch64 sample shellcode
+- Python 3 for the integration-test runner
+- Permission to trace the selected target (`ptrace` restrictions vary by environment)
 
-Build the injector and example payloads:
+Build the injector and sample payloads:
 
 ```bash
 make all
 ```
 
-Build the test targets:
+Build the controlled test targets:
 
 ```bash
 make test-build
 ```
 
-Generated binaries are placed in `bin/`.
+### Quick demo (controlled target)
 
-### Usage
+Run commands from the repository root. These steps describe the intended local test workflow; they have not been rerun as part of this README update.
 
-Shellcode injection:
+In one terminal, start the test process:
+
+```bash
+./bin/target_single_thread
+```
+
+It prints its PID and waits for input. In a second terminal, inject the sample shellcode:
 
 ```bash
 ./bin/injector --shellcode ./bin/payload.bin <PID>
 ```
 
-Shared object injection:
+Or load the example shared object:
 
 ```bash
 ./bin/injector --shared-object ./bin/sharedObject.so <PID>
 ```
 
-Enable additional diagnostic output:
+Replace `<PID>` with the PID printed by the test target. The sample payload and sample library attempt to read `./bin/flag.txt` relative to the **target process's working directory**.
+
+Diagnostic output can be enabled with `-debug`:
 
 ```bash
 ./bin/injector --shellcode ./bin/payload.bin <PID> -debug
 ```
 
-Use only controlled processes that you own or are explicitly authorized to test.
+For additional options and troubleshooting:
 
-## Testing
+- [Shellcode usage guide](doc/shellcode-usage.md)
+- [Shared-object usage guide](doc/shared-object-usage.md)
 
-The repository includes an integration-test harness with controlled target programs covering:
+## Testing and Validation
 
-- Single-threaded and multithreaded processes
-- Process creation through `fork()`
-- Signal delivery and signal stress
-- glibc dynamic and static linking
-- musl compatibility scenarios
-- Expected injection failures
-
-Run the test suite:
+The test harness invokes the injector against controlled processes and checks stage results, exit status, and target liveness.
 
 ```bash
 make test
 ```
 
-**Validation status:** The x86-64 injector and test targets were built successfully on Ubuntu 22.04 under WSL during repository extraction. A complete runtime integration-test pass was not verified as part of that migration.
+The runner can also select a target and injection mode:
 
-The AArch64 implementation has undergone partial development testing, with additional runtime verification still required.
+```bash
+python3 tests/run_tests.py --target glibc-dynamic --mode shellcode
+```
 
-## Technical Challenges & Findings
+The suite includes targets for single/multithreaded processes, `fork()`, signals, glibc/musl configurations, and expected failure cases. Some libc combinations are **expected to reject shared-object injection** with the current remote symbol resolver; an expected injection failure can count as a successful test case.
 
-Some of the most interesting engineering challenges encountered during development:
+**Verified scope:** During repository extraction, the x86-64 injector and test targets built on Ubuntu 22.04 under WSL. That build check did not establish a complete passing runtime integration suite. Earlier AArch64 development notes report remote `mmap()` passing on an Apple M1 Linux container; end-to-end AArch64 shellcode and `dlopen()` paths still require regression testing.
 
-**Remote syscalls without libc dependencies**
+See [libc compatibility and expected outcomes](doc/libc-compatibility.md) for the compatibility matrix.
 
-Rather than invoking a remote libc allocation function, the injector locates executable syscall instructions inside the target's mapped memory and uses CPU register manipulation to execute remote system calls.
+### Validation Results — Linux x86-64
 
-**Interrupted system calls**
+The integration suite was executed using `make test`.
 
-A process stopped during a blocking syscall may restart that syscall when resumed. Redirecting execution therefore requires handling the architecture-specific syscall-restart state.
+**Results: 20 of 22 tests passed, with 2 unexpected failures and 0 skipped tests.**
 
-**Remote function calls and ABI compliance**
+| Scenario | Shellcode | Shared Object |
+|---|---|---|
+| Single-threaded process | PASS | PASS |
+| Multithreaded process | PASS | PASS |
+| Forking process | PASS | PASS |
+| Signal-handling process | PASS | PASS |
+| glibc dynamic | PASS | PASS |
+| glibc static | PASS | Expected FAIL |
+| musl dynamic | PASS | Expected FAIL |
+| musl static | PASS | Expected FAIL |
+| Invalid payload | Expected FAIL | Expected FAIL |
+| Signal stress | **FAIL** | **FAIL** |
 
-Calling `dlopen()` remotely requires preparing valid argument registers, stack alignment, and return control according to the target architecture's calling convention.
+The expected failures confirm that unsupported libc configurations and invalid payloads are rejected rather than reported as successful injections.
 
-**Breakpoint-based synchronization**
+**Known failure — Signal Stress**
 
-Instead of assuming how long execution takes, the injector waits for a software breakpoint at an expected return address.
+Both injection modes failed during `REMOTE_MMAP` against a signal-stress target. The injector encountered an unexpected tracee stop following the remote syscall attempt. The target remained alive in both cases.
 
-**AArch64 porting**
+This issue remains under investigation and highlights the limitations of the current signal-handling and remote-syscall synchronization mechanisms.
 
-Porting the implementation exposed differences in instruction alignment, system-call conventions, register access, return addresses, and instruction-cache behavior.
+The suite exited with a non-zero status because these two failures were unexpected.
 
-Further details are documented in the technical writeups and [AArch64 porting notes](doc/arm64_port_writeup.md).
+## Limitations
 
-## Known Limitations
+- The injector controls a selected thread; it does not coordinate every thread in a multithreaded target.
+- Unexpected signals, payload faults, and partial failures are not fully recoverable.
+- Register restoration does not undo arbitrary memory modifications or stack writes.
+- The x86-64 synthetic return address overwrites bytes on the target's stack without independently restoring those bytes.
+- Shared-object symbol resolution relies on compatible local/remote library layouts and is not portable to every libc or statically linked target.
+- AArch64 execution remains experimental, particularly where instruction-cache maintenance is required.
+- A successfully loaded shared object can remain mapped and produce side effects after the injector detaches.
 
-This is an experimental research tool, not a production-ready injection framework.
+## Repository Layout
 
-- Full process-wide thread coordination is not implemented.
-- Some error paths do not guarantee complete execution-state restoration.
-- Shared-object injection assumes compatible runtime-library layouts.
-- Linux security policies may restrict tracing.
-- AArch64 shellcode execution has an unresolved instruction-cache coherency limitation.
-- The implementation does not automatically undo side effects caused by executed code or loaded libraries.
+```text
+src/           Injector core, injection modes, symbol resolver, CPU-specific code
+payloads/      x86-64 and AArch64 sample shellcode; example shared object
+tests/         Controlled test programs and integration runner
+research/      Technical writeups and AArch64 port findings
+doc/           Usage guides, libc compatibility, ARM64 container setup
+Makefile       Builds injector, payloads, and test targets
+```
 
-## Additional Documentation
+## Documentation
 
-- [Shellcode Implementation Notes](doc/README-shellcode.md)
-- [Shared Object Implementation Notes](doc/README-shared-object.md)
-- [AArch64 Porting Research](doc/arm64_port_writeup.md)
-- [Shared Object Return Trap](doc/shared_object_return_trap.md)
-- [glibc / musl Compatibility Notes](doc/test_glibc_musl_writeup.md)
-- [Integration Tests](tests/run_tests.py)
+- [Shellcode usage](doc/shellcode-usage.md)
+- [Shared-object usage](doc/shared-object-usage.md)
+- [libc compatibility](doc/libc-compatibility.md)
+- [AArch64 development container](doc/docker-environment.md)
+- [Integration test harness](tests/run_tests.py)
 
 ## References
 
-- [Linux ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)
-- [Linux process_vm_readv / process_vm_writev(2)](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html)
-- [Linux dlopen(3)](https://man7.org/linux/man-pages/man3/dlopen.3.html)
+- [Linux `ptrace(2)`](https://man7.org/linux/man-pages/man2/ptrace.2.html)
+- [Linux `process_vm_readv(2)` / `process_vm_writev(2)`](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html)
+- [Linux `dlopen(3)`](https://man7.org/linux/man-pages/man3/dlopen.3.html)
 - [Akamai — The Definitive Guide to Linux Process Injection](https://www.akamai.com/blog/security-research/the-definitive-guide-to-linux-process-injection)
 
 ---
 
-*Developed for educational purposes, Linux internals research, and authorized security experimentation.*
+*For Linux internals research and authorized experimentation on controlled processes only.*

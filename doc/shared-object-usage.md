@@ -1,170 +1,178 @@
-# Shared-Object (`.so`) Injection
+# libc Compatibility — Shellcode vs. Shared-Object Injection
 
-Force a running Linux x86-64 process to `dlopen()` a shared library of your
-choice, running its constructor inside the target, then cleanly return the
-target to its original execution — all via `ptrace`.
+This document describes the expected behavior of the Linux `ptrace` injector against targets built with **glibc** or **musl**, using either **dynamic** or **static** linking.
 
-> Educational / security-research tool. Only inject into processes you own or are
-> explicitly authorized to test.
+The goal is to identify which parts of the injector depend on the target's C library and dynamic loader, and to distinguish *expected compatibility* from *observed test results*.
 
----
+> **Validation status:** The expectations below are defined in the repository's integration-test harness. They are **not** a record of a newly executed or fully verified test matrix. The extracted x86-64 project and test targets were built on Ubuntu 22.04 under WSL, but a complete runtime integration-test pass has not been established by that build check.
 
-## Build
+## 1. Why libc Matters
 
-```sh
-make
+The project has two execution paths with different dependencies:
+
+- **Shellcode injection:** The injector uses `ptrace` to redirect execution, locates a `syscall` instruction in the target, allocates memory through a remote system call, and executes architecture-compatible machine code. The sample payload invokes Linux system calls directly. It does not need to resolve the target's `dlopen()`.
+- **Shared-object injection:** The injector additionally needs to find and call `dlopen()` **inside the target**. Its current resolver obtains the local `dlopen` address with `dlsym()`, identifies its containing library with `dladdr()`, computes an offset relative to that library's base, and applies the offset to the corresponding mapping in `/proc/<pid>/maps`.
+
+The second method assumes the injector and target use **compatible copies of the same library**. Matching a path or filename does not guarantee that the symbol offsets match.
+
+## 2. Expected Compatibility Matrix
+
+| Target configuration | Shellcode injection | Shared-object injection | Reason |
+|---|---|---|---|
+| glibc, dynamically linked | Expected PASS | Expected PASS | A compatible dynamically mapped glibc library can provide the expected remote `dlopen` address. |
+| glibc, statically linked | Expected PASS | Expected FAIL | The resolver generally cannot find the required separately mapped libc in the target. |
+| musl, dynamically linked | Expected PASS | Expected FAIL | The current resolver uses the injector's local library and symbol offset, which generally do not match musl's implementation and layout. |
+| musl, statically linked | Expected PASS | Expected FAIL | The required compatible dynamically mapped library is generally absent. |
+
+**These are configured expectations, not observed PASS/FAIL results.** They are explicitly recorded under `TARGETS` in [`tests/run_tests.py`](../tests/run_tests.py).
+
+The matrix is conditional: even the shellcode path requires compatible machine code, working ptrace permissions, a suitable executable syscall instruction, and successful execution-state handling. A dynamically linked glibc target is not guaranteed to succeed in every environment.
+
+## 3. Building the Test Targets
+
+All four variants use the same source:
+
+[`tests/target_libc.c`](../tests/target_libc.c)
+
+It prints its PID and then sleeps in a loop, providing a controlled process for injection tests.
+
+From the repository root:
+
+```bash
+make all
+make libc-targets
 ```
 
-Relevant artifacts produced in `bin/`:
+The current `Makefile` produces:
 
-| Artifact              | Source                      | Purpose                                   |
-| --------------------- | --------------------------- | ----------------------------------------- |
-| `bin/injector`        | `src/*.c`                   | The injector CLI                          |
-| `bin/sharedObject.so` | `payloads/sharedObject.c`   | Example library (reads a flag on load)    |
-| `bin/example`         | `src/example.c`             | A test target that blocks on stdin        |
-| `bin/flag.txt`        | `payloads/flag.txt`         | Data the example library reads            |
+| Target | Output |
+|---|---|
+| glibc dynamic | `bin/target_glibc_dynamic` |
+| glibc static | `bin/target_glibc_static` |
+| musl dynamic | `bin/target_musl_dynamic` |
+| musl static | `bin/target_musl_static` |
 
----
+The build rules are equivalent to:
 
-## Usage
-
-```sh
-./bin/injector --shared-object <library_path> <pid> [-debug]
+```bash
+gcc -o bin/target_glibc_dynamic tests/target_libc.c
+gcc -static -o bin/target_glibc_static tests/target_libc.c
+musl-gcc -o bin/target_musl_dynamic tests/target_libc.c
+musl-gcc -static -o bin/target_musl_static tests/target_libc.c
 ```
 
-- `--shared-object` — shared-object mode.
-- `<library_path>` — path to the `.so` to load. It is resolved to an **absolute
-  path** before injection (see "Path resolution" below), so a relative path is fine.
-- `<pid>` — PID of the target process.
-- `[-debug]` — verbose diagnostics.
+The actual `Makefile` adds project compiler flags. `musl-gcc` is optional: if unavailable, the musl targets are omitted from `make libc-targets` and `make test-build`. The integration runner reports a missing target as **SKIP**, not FAIL. A target that cannot start because its dynamic loader is missing can also be skipped.
 
-> `rip_offset` is **not** used in this mode (it applies only to `--shellcode`).
+## 4. What Each Configuration Tests
 
-Convenience wrapper that prompts for a PID:
+### Dynamically linked glibc
 
-```sh
-./inject_so.sh
+A dynamically linked glibc target normally maps a shared C library that can contain `dlopen()`.
+
+The shared-object injector computes:
+
+```text
+local_symbol_offset = local_dlopen - local_library_base
+remote_dlopen       = remote_library_base + local_symbol_offset
 ```
 
-### Quick demo
+The resolver searches the target's `/proc/<pid>/maps` for the corresponding library, preferring an exact path match and otherwise considering a unique filename match.
 
-```sh
-# Terminal 1 — start the target (keep it in the project dir, see "Flag path" below)
-./bin/example
-# -> prints "Process PID: <PID>" and blocks at "Enter your name:"
+**Expectation:** Both injection modes can succeed when the target uses a compatible library build and the remaining tracing conditions are satisfied.
 
-# Terminal 2 — inject the example library
-./bin/injector --shared-object ./bin/sharedObject.so <PID>
+### Statically linked glibc
+
+A statically linked executable generally does not have a separate glibc shared-library mapping of the kind the current resolver expects.
+
+The shellcode path does not directly depend on that mapping. The shared-object path, however, is expected to fail during remote symbol resolution.
+
+**Expected failing stage:** `RESOLVE_DLOPEN`.
+
+### Dynamically linked musl
+
+A dynamically linked musl process uses a different libc and runtime linker from a typical glibc-based injector.
+
+Although musl supports dynamic loading, that does not make the local glibc `dlopen` offset meaningful in a musl target. The current implementation does **not** resolve `dlopen` from the target's own ELF symbol tables.
+
+**Expectation:** Shellcode injection may work; shared-object injection generally fails with the current resolver.
+
+This is a limitation of the address-resolution strategy, not proof that shared-library injection into musl processes is inherently impossible.
+
+### Statically linked musl
+
+A statically linked musl process does not normally expose a compatible dynamically mapped libc for the current symbol-resolution method.
+
+**Expectation:** Shellcode injection may work; shared-object injection is unsupported by the current approach.
+
+## 5. Running the Integration Tests
+
+Build and run the complete suite:
+
+```bash
+make test
 ```
 
-On success you'll see the resolved `dlopen` addresses and a non-NULL handle; the
-example library's constructor prints `./bin/flag.txt` to the target's stdout,
-and the target then resumes normally.
+Or, after building the injector and targets, select one configuration:
 
----
-
-## How it works
-
-```
-resolve local dlopen (dlsym + dladdr)   ──►   realpath(.so) to absolute
-        │                                              │
-        ▼                                              ▼
-attach (PTRACE_SEIZE)  ──►  save original registers
-        │
-        ▼
-resolve REMOTE dlopen = remote libc base (/proc/<pid>/maps) + local dlopen offset
-        │
-        ▼
-remote mmap region  ──►  write "<abs path>\0"  +  one int3 (0xCC) trap byte
-        │
-        ▼
-build call frame:  align RSP to 16, push trap address as return address
-RDI = path,  RSI = RTLD_NOW,  RIP = dlopen,  orig_rax = -1
-        │
-        ▼
-PTRACE_CONT  ──►  dlopen loads the .so, constructor runs, dlopen returns
-        │
-        ▼
-RET pops the trap address  ──►  int3 fires  ──►  SIGTRAP
-        │
-        ▼
-read RAX (dlopen handle)  ──►  restore original registers  ──►  munmap + detach
+```bash
+python3 tests/run_tests.py --target glibc-dynamic
+python3 tests/run_tests.py --target glibc-static
+python3 tests/run_tests.py --target musl-dynamic
+python3 tests/run_tests.py --target musl-static
 ```
 
-Key details:
+To test a single injection mode:
 
-- **Symbol resolution.** The injector finds its *own* `dlopen` with
-  `dlsym`/`dladdr`, computes the offset within libc, then adds that offset to the
-  target's libc base (parsed from `/proc/<pid>/maps`, the file-offset-0 mapping).
-  This assumes **both processes use the same libc build** (true on one machine).
-- **Path resolution.** `dlopen()` resolves a relative path containing `/` against
-  the *target's* CWD, not yours. The injector calls `realpath()` first so the
-  library loads regardless of where the target is running. A missing file fails
-  fast, before attaching.
-- **16-byte stack alignment.** The System V AMD64 ABI requires `RSP % 16 == 8` at
-  a function's entry. The target is stopped at an arbitrary point, so the
-  injector aligns RSP down to 16 and then pushes the 8-byte return address. Skip
-  this and glibc's SSE code (`movaps`) faults with SIGSEGV.
-- **`orig_rax = -1`.** The target is usually blocked in a syscall (e.g. `read()`
-  from `fgets`). Without this, the kernel restarts that syscall on resume —
-  rewinding RIP by 2 and reloading `rax` — which clobbers the `dlopen` entry and
-  crashes. Setting `orig_rax = -1` disables the restart.
-- **Return trap.** A single `int3` byte sits just past the path string. It is
-  pushed as `dlopen`'s return address, so when `dlopen` returns it traps back to
-  the injector, which reads the handle from `RAX` and restores the target.
-
----
-
-## Writing your own library
-
-Any shared object works. To *do* something on load, use a constructor:
-
-```c
-#include <stdio.h>
-
-__attribute__((constructor))
-static void on_load(void)
-{
-    /* runs inside the target the moment dlopen() maps the library */
-}
+```bash
+python3 tests/run_tests.py --target glibc-dynamic --mode shellcode
+python3 tests/run_tests.py --target glibc-dynamic --mode shared-object
 ```
 
-Build and inject:
+The runner starts a fresh target, invokes the injector with `--test-output`, parses `TEST:<STAGE>:<RESULT>` messages, checks the injector's exit status and target liveness, then cleans up the controlled process.
 
-```sh
-gcc -fPIC -shared -o my_lib.so my_lib.c
-./bin/injector --shared-object my_lib.so <PID>
-```
+**Interpret the output carefully:**
 
-The example `payloads/sharedObject.c` opens `./bin/flag.txt`, reads it, and
-writes the contents to stdout from inside the target.
+- **Overall PASS:** The injector completed the test's required stages and exited successfully.
+- **Overall FAIL:** An injection attempt failed or its checks were not satisfied.
+- **SKIP:** The test could not run in the current environment.
+- **Expected FAIL:** A failure is an *anticipated outcome* for that target/mode pair. If the observed result matches the expectation, the suite can count that case as a successful test of an unsupported configuration.
 
----
+In other words, a suite-level success does **not** mean that shared-object injection succeeded against every libc variant.
 
-## Requirements & caveats
+The current runner checks process liveness and structured stages, but it does not independently prove that every intended effect of the sample payload or shared-library constructor occurred.
 
-- **Linux x86-64** only.
-- **Ptrace permission.** Run as root, or grant `CAP_SYS_PTRACE`, or set
-  `/proc/sys/kernel/yama/ptrace_scope` to `0`.
-- **Same libc assumption.** The target must load the same libc build as the
-  injector (standard on a single host). A future version could parse the target's
-  own dynamic symbol table instead.
-- **Flag path is target-relative.** The example library opens `./bin/flag.txt`
-  relative to the **target's** CWD. Start `example` from the project root, or the
-  read fails (injection still succeeds — the library just reports the open error).
+## 6. Recording Actual Results
 
----
+Before publishing PASS/FAIL outcomes as measured findings, run the tests in a controlled Linux environment and capture their output.
 
-## Troubleshooting
+| Target | Mode | Expected | Actual | Failure stage / evidence |
+|---|---|---|---|---|
+| glibc dynamic | Shellcode | PASS | Not verified | — |
+| glibc dynamic | Shared object | PASS | Not verified | — |
+| glibc static | Shellcode | PASS | Not verified | — |
+| glibc static | Shared object | FAIL | Not verified | Likely `RESOLVE_DLOPEN` |
+| musl dynamic | Shellcode | PASS | Not verified | — |
+| musl dynamic | Shared object | FAIL | Not verified | Likely `RESOLVE_DLOPEN` |
+| musl static | Shellcode | PASS | Not verified | — |
+| musl static | Shared object | FAIL | Not verified | Likely `RESOLVE_DLOPEN` |
 
-| Symptom                                   | Likely cause                                                      |
-| ----------------------------------------- | ----------------------------------------------------------------- |
-| `Failed to resolve shared object path`    | The `.so` path doesn't exist (`realpath` failed).                 |
-| `Failed to resolve remote dlopen`         | libc not found in the target's maps, or ambiguous mapping.        |
-| `Remote dlopen returned NULL`             | Library not found at the resolved path, or its load failed.       |
-| `SIGTRAP came from unexpected RIP`        | Call frame / return-trap mismatch.                                |
-| Target crashes during `dlopen`            | Stack misalignment or syscall-restart (both handled — rebuild).   |
-| `PTRACE_SEIZE` / attach errors            | Insufficient privileges or `ptrace_scope` restrictions.           |
+For reproducibility, record the kernel and architecture (`uname -a`), compiler versions, glibc/musl versions, ptrace configuration, exact test command, and the relevant stage output. Do not replace “Not verified” with “PASS” without an actual run.
 
-See [`README-shellcode.md`](./README-shellcode.md) for injecting raw machine
-code instead of a full library.
+## 7. Findings and Limitations
+
+The central distinction is **runtime dependency**:
+
+- Shellcode injection is comparatively independent of which libc the target uses, because it executes raw machine code and direct system calls.
+- Shared-object injection depends on correctly resolving and invoking a function in the target's runtime environment. The current resolver is primarily suitable for processes using a compatible dynamically linked glibc library.
+
+A future approach could inspect the target's own ELF mappings and dynamic symbols rather than assuming an offset from the injector's local library.
+
+This is a compatibility study of an experimental research implementation, not a claim of universal support or a completed runtime validation matrix.
+
+## Related Research
+
+- [Shellcode Injection](../research/01-shellcode-injection.md)
+- [Shared-Object Injection](../research/02-shared-object-injection.md)
+- [AArch64 Porting](../research/03-porting-to-aarch64.md)
+- [Integration Test Runner](../tests/run_tests.py)
+- [Remote Symbol Resolver](../src/remote_symbols/remote_symbols.c)

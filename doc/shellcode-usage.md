@@ -1,148 +1,169 @@
-# Shellcode Injection
+# Shellcode Injection — Usage Guide
 
-Inject and execute **raw shellcode** inside a running Linux x86-64 process using
-`ptrace`, then cleanly return the target to its original execution.
+Inject a raw, architecture-matched machine-code payload into a running Linux process using `ptrace`. The injector prepares a function-like entry point, waits for the payload to return into a planted breakpoint, and attempts to restore the target's original register state.
 
-> Educational / security-research tool. Only inject into processes you own or are
-> explicitly authorized to test.
+> **Research tool.** Run only against processes you own or are authorized to test. This is not a production-safe injection or recovery mechanism.
 
----
+For the design decisions, syscall-restart behavior, and execution-state research, see [Shellcode Injection Research](../research/01-shellcode-injection.md).
+
+## Requirements
+
+- Linux on x86-64; experimental support for AArch64.
+- GCC, GNU Make, and Python 3 (for the test suite).
+- NASM to assemble the x86-64 example payload; GNU `as` and `objcopy` for AArch64.
+- Permission to trace the target under Linux's ptrace access checks, including any Yama, container, or other security restrictions.
+- An architecture-compatible, position-independent payload that returns normally.
+
+The injector and target must run on a compatible architecture. The sample payload is assembled for the architecture reported by `uname -m` during the build.
 
 ## Build
 
+From the repository root:
+
 ```sh
-make
+make all
+make test-build
 ```
 
-Relevant artifacts produced in `bin/`:
+`make all` builds the injector, example payload, example shared object, and sample data. `make test-build` builds the controlled target programs; it does **not** execute the tests.
 
-| Artifact            | Source                           | Purpose                              |
-| ------------------- | -------------------------------- | ------------------------------------ |
-| `bin/injector`      | `src/*.c`                        | The injector CLI                     |
-| `bin/payload.bin`   | `payloads/payload_std_out.asm`   | Example raw shellcode (reads a flag) |
-| `bin/example`       | `src/example.c`                  | A test target that blocks on stdin   |
-| `bin/flag.txt`      | `payloads/flag.txt`              | Data the example payload reads       |
+| Artifact | Source | Purpose |
+|---|---|---|
+| `bin/injector` | `src/` and architecture modules | Injector CLI |
+| `bin/payload.bin` | `payloads/payload_std_out_x86_64.asm` or `payloads/payload_std_out_arm64.s` | Architecture-specific example shellcode |
+| `bin/target_single_thread` | `tests/target_single_thread.c` | Controlled test target that waits for input |
+| `bin/flag.txt` | `payloads/flag.txt` | File read by the example payload |
 
----
+To remove generated files, run `make clean`.
 
-## Usage
+## Command-Line Usage
 
-```sh
-./bin/injector --shellcode <payload_path> <pid> [rip_offset] [-debug]
+```text
+./bin/injector --shellcode <payload_path> <pid> [rip_offset] [-debug] [--test-output]
 ```
 
-- `--shellcode` — raw-shellcode mode (this is also the **default** when no mode flag is given).
-- `<payload_path>` — a flat binary of machine code (e.g. assembled with `nasm -f bin`).
-- `<pid>` — PID of the target process.
-- `[rip_offset]` — byte offset into the payload to start executing at. **Default: `0`**.
-- `[-debug]` — verbose diagnostics (register dumps, single-step trace).
+- `--shellcode`: Selects raw shellcode injection; this is also the default mode if no mode flag is supplied.
+- `<payload_path>`: Path to a flat machine-code binary.
+- `<pid>`: Positive PID of the target process.
+- `[rip_offset]`: Byte offset from the **start of the generated payload buffer**, including the prepended NOP prefix. Defaults to `0`.
+- `-debug`: Enables additional register and memory diagnostics.
+- `--test-output`: Emits machine-readable `TEST:<STAGE>:<RESULT>` lines for testing.
 
-Convenience wrapper that prompts for a PID:
+Alternatively, `./inject_shell.sh` prompts for a PID and runs the example payload with `--test-output` enabled.
+
+## Controlled Demo
+
+Build both the injector and its test target as shown above. Run the commands from the repository root, because the example payload opens `./bin/flag.txt` relative to the **target process's current working directory**.
+
+Terminal 1:
 
 ```sh
-./inject_shell.sh
+./bin/target_single_thread
 ```
 
-### Quick demo
+The target prints its PID and waits for a name to be entered.
+
+Terminal 2, replacing `<PID>` with the value printed in Terminal 1:
 
 ```sh
-# Terminal 1 — start the target (keep it in the project dir, see "Flag path" below)
-./bin/example
-# -> prints "Process PID: <PID>" and blocks at "Enter your name:"
-
-# Terminal 2 — inject the example payload
 ./bin/injector --shellcode ./bin/payload.bin <PID>
 ```
 
-The payload prints the contents of `./bin/flag.txt` to the target's stdout, then
-the target resumes normally (you can finish typing a name and it exits cleanly).
+**Expected behavior on a supported, permitted setup:** The injected payload attempts to open `./bin/flag.txt`, copy its contents to the target's standard output, close the file, and return. The injector then attempts to restore the saved registers, release its temporary mapping, and detach. You can enter a name in Terminal 1 to check whether the target continues.
 
----
+These instructions describe the intended demonstration; a successful run has not been independently verified as part of this documentation update. Output and behavior depend on the target, permissions, architecture, and process state.
 
-## How it works
+## Execution Overview
 
+```text
+Load payload and prepend architecture-specific NOP prefix
+                          |
+                          v
+PTRACE_SEIZE / PTRACE_INTERRUPT; save target registers
+                          |
+                          v
+Find a syscall instruction; use remote mmap to allocate memory
+                          |
+                          v
+Write payload and a separate, aligned return breakpoint
+                          |
+                          v
+Prepare a remote call frame with the breakpoint as return address
+                          |
+                          v
+Suppress interrupted-syscall restart; set payload entry registers
+                          |
+                          v
+PTRACE_CONT -- allow the payload to execute normally
+                          |
+                          v
+Payload executes ret -> planted breakpoint -> SIGTRAP
+                          |
+                          v
+Verify expected instruction pointer; restore registers
+                          |
+                          v
+Attempt remote munmap and PTRACE_DETACH
 ```
-load shellcode file  ──►  attach (PTRACE_SEIZE)  ──►  save original registers
-        │                                                     │
-        ▼                                                     ▼
- prepend 2 NOP bytes                               remote mmap (RWX) region
-        │                                                     │
-        ▼                                                     ▼
- write shellcode into the region  ──►  set RIP = region + rip_offset, orig_rax = -1
-        │                                                     │
-        ▼                                                     ▼
- single-step until the payload's terminating int3 (0xCC)
-        │
-        ▼
- restore original registers  ──►  munmap + detach  ──►  target continues normally
-```
 
-Key details:
+**Important distinction:** `PTRACE_SINGLESTEP` is used when executing the remote memory-management syscall; the injector does **not** single-step through the entire shellcode payload. It uses `PTRACE_CONT` and a breakpoint-based return protocol instead.
 
-- **2-NOP landing pad.** `loadPayloadFile()` prepends two `0x90` (NOP) bytes to the
-  shellcode in memory. The default `rip_offset` of `0` starts on the first NOP;
-  the NOPs fall through into the real entry. (The historical `rip_offset 2`
-  jumped straight past them — both land in the same place.)
-- **Executable memory.** The remote region is mapped `PROT_READ | PROT_WRITE | PROT_EXEC`
-  so the shellcode can run in place.
-- **`orig_rax = -1`.** The target is usually blocked in a syscall (e.g. `read()`
-  from `fgets`). Without this, the kernel would try to *restart* that syscall on
-  resume — rewinding RIP by 2 and reloading `rax` — corrupting the entry point.
-  Setting `orig_rax = -1` tells the kernel "not in a syscall," so execution
-  begins deterministically at `rip_offset`.
-- **Clean termination.** The payload ends with `int3` (`0xCC`). The single-stepper
-  detects it by checking the byte at `RIP-1` (not `si_code`, because stepping a
-  `syscall` instruction also raises a non-`TRAP_TRACE` SIGTRAP). On detection it
-  stops and the injector **restores the saved registers**, so the target resumes
-  its original code instead of crashing. This is why there is no core dump.
+### NOP Prefix and Entry Offset
 
----
+`loadPayloadFile()` adds two `0x90` NOP bytes on x86-64, or one four-byte NOP instruction on AArch64. `rip_offset=0` starts at that prefix. If setting a custom offset, account for this prefix and the instruction-alignment requirements of the architecture. The current CLI does not fully validate arbitrary offsets.
 
-## Writing your own payload
+### Return Protocol
 
-Requirements for a payload that returns control cleanly:
+The injector plants `int3` (x86-64) or `brk #0` (AArch64) **after** the payload in the temporary target mapping. `setupRemoteCall()` arranges for the payload's `ret` to transfer execution to that breakpoint: on x86-64 through a synthetic stack return address, and on AArch64 through the link register `x30`.
 
-1. Position-independent machine code (`nasm -f bin`, `DEFAULT REL`, `ORG 0`).
-2. End with an `int3` (`0xCC`) to signal completion to the injector.
-3. Keep the stack balanced if you use it (the injector restores registers, but
-   not arbitrary memory you scribble on).
+After `SIGTRAP`, the injector checks that the instruction pointer matches the architecture-specific address expected after its breakpoint. The sample payload returns with `ret` on both success and failure paths; it does **not** contain a terminating `int3` or `brk` instruction of its own.
 
-The example `payloads/payload_std_out.asm` does: `open("./bin/flag.txt")` →
-`read` → `write(stdout)` → `close` → `int3` (and a separate `int3` on the
-failure path).
+## Writing a Compatible Payload
 
-Assemble and inject:
+A custom payload should:
+
+1. Be machine code for the target architecture and be suitable for execution at a dynamically allocated address.
+2. Use a normal `ret` to reach the injector's planted return breakpoint. Do **not** rely on a terminal `int3` as the completion protocol.
+3. Respect the calling convention sufficiently to preserve execution integrity, including stack balance and any callee-saved registers that matter to the resumed target.
+4. Avoid unintended modifications to the target's memory, stack, file descriptors, or other persistent state. Register restoration does not reverse arbitrary side effects.
+5. Account for the NOP prefix when supplying `rip_offset`.
+
+For x86-64, a flat binary can be built with NASM:
 
 ```sh
 nasm -f bin -o my_payload.bin my_payload.asm
-./bin/injector --shellcode my_payload.bin <PID>
+./bin/injector --shellcode ./my_payload.bin <PID>
 ```
 
----
+The included x86-64 example source is [`payloads/payload_std_out_x86_64.asm`](../payloads/payload_std_out_x86_64.asm). The AArch64 example is [`payloads/payload_std_out_arm64.s`](../payloads/payload_std_out_arm64.s).
 
-## Requirements & caveats
+## Testing
 
-- **Linux x86-64** only.
-- **Ptrace permission.** Run as root, or grant `CAP_SYS_PTRACE`, or set
-  `/proc/sys/kernel/yama/ptrace_scope` to `0`.
-- **Flag path is target-relative.** The example payload opens `./bin/flag.txt`
-  relative to the **target's** current working directory. Start `example` from
-  the project root, or the read fails (the injector still exits cleanly and the
-  target survives — you just see no flag).
-- **No core dump by design.** If injection fails mid-way the injector restores
-  registers where possible; a failure after RIP is hijacked but before the
-  terminating `int3` can still leave the target in an undefined state.
+Run the existing integration-test harness with:
 
----
+```sh
+make test
+```
 
-## Troubleshooting
+This command cleans and rebuilds generated artifacts before executing `tests/run_tests.py`. It requires a compatible environment and sufficient tracing permissions. Having a test suite in the repository does not imply that every test passes on every kernel or architecture.
 
-| Symptom                                   | Likely cause                                                        |
-| ----------------------------------------- | ------------------------------------------------------------------- |
-| `Failed to open payload file`             | Wrong `payload_path`.                                               |
-| Target segfaults after "Injection complete" | Payload didn't end in `int3`, or corrupted the stack.            |
-| No flag printed, target survives          | Payload took its failure path (e.g. `open` failed — check the CWD). |
-| `PTRACE_SEIZE` / attach errors            | Insufficient privileges or `ptrace_scope` restrictions.             |
+## Limitations and Troubleshooting
 
-See [`README-shared-object.md`](./README-shared-object.md) for loading a full
-`.so` via `dlopen` instead of raw shellcode.
+| Symptom | Possible cause or next check |
+|---|---|
+| `Failed to load payload file` | Check the payload path and read permissions. |
+| `PTRACE_SEIZE` fails | Verify target ownership, ptrace restrictions, container configuration, and permissions. |
+| Remote `mmap` fails | Check target state, syscall-instruction discovery, and tracing permissions. |
+| Unexpected `SIGTRAP` address | The payload may not have returned to the planted breakpoint, or its call frame/stack was altered. |
+| Target crashes or stops unexpectedly | Payload instructions, stack behavior, signals, or unsupported execution conditions may be responsible. |
+| No sample file output | Verify the target's working directory, `./bin/flag.txt`, and the example payload's file-read path. |
+| AArch64 payload fails intermittently | Instruction-cache coherency remains an open concern; see [AArch64 Porting Research](../research/03-porting-to-aarch64.md). |
+
+The injector attaches to one thread, not every thread in a process. Cleanup and register restoration are best-effort: an error, unexpected signal, or payload side effect may leave the process in an inconsistent state. On x86-64, construction of the synthetic return frame also modifies bytes on the target stack that are not independently restored.
+
+## Related Documentation
+
+- [Shellcode Injection Research](../research/01-shellcode-injection.md)
+- [Shared-Object Usage Guide](shared-object-usage.md)
+- [AArch64 Porting Research](../research/03-porting-to-aarch64.md)
+- [Integration Tests](../tests/run_tests.py)

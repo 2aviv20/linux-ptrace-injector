@@ -2,6 +2,8 @@
 
 *Linux Internals · C · `ptrace` · AArch64 · ABI · Remote Execution*
 
+![Porting x86-64 to AArch64](../images/Porting%20x86-64%20to%20AArch64.png)
+
 ## 1. Research Goal
 
 The injector originally supported Linux x86-64. I wanted to understand which parts of a `ptrace`-based injection mechanism were genuinely architecture-independent, and which depended on x86-64 instruction encoding, register conventions, or execution behavior.

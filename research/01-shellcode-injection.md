@@ -2,6 +2,8 @@
 
 *Linux Internals · C · ptrace · Remote Memory · CPU Registers*
 
+![Shellcode Injection: Linux ptrace diagram](../images/Shellcode%20Injection_%20Linux%20ptrace%20Diagram.png)
+
 ## 1. Introduction
 
 How can we execute our own machine code inside a Linux process that is already running, without modifying its executable on disk?

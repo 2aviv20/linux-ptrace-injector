@@ -2,6 +2,8 @@
 
 *Linux Internals · ELF · ASLR · libc · ABI · Remote Function Calls*
 
+![Linux Shared-Object Injection diagram](../images/Linux%20Shared-Object%20Injection%20Diagram.png)
+
 ## 1. Introduction
 
 After implementing raw shellcode injection, I wanted to explore a different approach: loading an entire shared library into a Linux process that was already running.
